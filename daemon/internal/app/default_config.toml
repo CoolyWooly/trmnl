@@ -15,5 +15,10 @@ enabled = true
 exclude = []
 
 [claude]
+# Spend estimated from local Claude Code logs.
 enabled = true
 projects_dir = "~/.claude/projects"
+# 5-hour and weekly subscription limits (like /usage in Claude Code).
+# Reads Claude Code's OAuth token from the Keychain and sends it only to
+# api.anthropic.com; never refreshes it. Off until you turn it on.
+limits = false

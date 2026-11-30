@@ -22,12 +22,12 @@ type Event struct {
 
 var ErrNoAccess = errors.New("нет доступа к календарю")
 
-// Fetch runs the helper and returns today's and tomorrow's events,
+// Fetch runs the helper and returns events overlapping [from, to),
 // skipping calendars whose title is in exclude.
-func Fetch(ctx context.Context, helper string, exclude []string) ([]Event, error) {
+func Fetch(ctx context.Context, helper string, from, to time.Time, exclude []string) ([]Event, error) {
 	ctx, cancel := context.WithTimeout(ctx, 60*time.Second) // first run waits for the permission prompt
 	defer cancel()
-	out, err := exec.CommandContext(ctx, helper, "2").Output()
+	out, err := exec.CommandContext(ctx, helper, from.Format("2006-01-02"), to.Format("2006-01-02")).Output()
 	if err != nil {
 		var ee *exec.ExitError
 		if errors.As(err, &ee) && ee.ExitCode() == 2 {

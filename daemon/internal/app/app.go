@@ -14,6 +14,7 @@ import (
 
 	"trmnl/internal/calendar"
 	"trmnl/internal/ccost"
+	"trmnl/internal/climits"
 	"trmnl/internal/epd"
 	"trmnl/internal/render"
 	"trmnl/internal/weather"
@@ -23,6 +24,7 @@ const (
 	weatherTTL  = 15 * time.Minute
 	calendarTTL = 4 * time.Minute
 	claudeTTL   = 4 * time.Minute
+	limitsTTL   = 4 * time.Minute
 )
 
 type App struct {
@@ -38,6 +40,9 @@ type App struct {
 	calAt      time.Time
 	claude     *ccost.Summary
 	claudeAt   time.Time
+	limits     *climits.Limits
+	limitsErr  string
+	limitsAt   time.Time
 	lastBattMV int
 }
 
@@ -68,7 +73,13 @@ func (a *App) Refresh(ctx context.Context) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			evs, err := calendar.Fetch(ctx, a.cfg.Calendar.Helper, a.cfg.Calendar.Exclude)
+			// The whole month (for the grid) plus a week ahead (for "next event").
+			from := time.Date(now.Year(), now.Month(), 1, 0, 0, 0, 0, a.loc)
+			to := from.AddDate(0, 1, 0)
+			if week := time.Date(now.Year(), now.Month(), now.Day()+8, 0, 0, 0, 0, a.loc); week.After(to) {
+				to = week
+			}
+			evs, err := calendar.Fetch(ctx, a.cfg.Calendar.Helper, from, to, a.cfg.Calendar.Exclude)
 			a.mu.Lock()
 			defer a.mu.Unlock()
 			a.calAt = now
@@ -99,6 +110,29 @@ func (a *App) Refresh(ctx context.Context) {
 			a.claude = s
 		}()
 	}
+	if a.cfg.Claude.Limits && now.Sub(a.limitsAt) > limitsTTL {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			l, err := climits.Fetch(ctx)
+			a.mu.Lock()
+			defer a.mu.Unlock()
+			a.limitsAt = now
+			if err != nil {
+				log.Printf("claude limits: %v", err)
+				switch {
+				case errors.Is(err, climits.ErrTokenExpired):
+					a.limitsErr = "токен истёк: запустите claude"
+				case errors.Is(err, climits.ErrNoToken):
+					a.limitsErr = "нет входа в Claude Code"
+				default:
+					a.limitsErr = "лимиты недоступны"
+				}
+				return
+			}
+			a.limits, a.limitsErr = l, ""
+		}()
+	}
 	wg.Wait()
 }
 
@@ -118,6 +152,9 @@ func (a *App) Frame(batteryMV int) ([]byte, *image.Gray, error) {
 		CalendarErr:     a.calErr,
 		ClaudeEnabled:   a.cfg.Claude.Enabled,
 		Claude:          a.claude,
+		LimitsEnabled:   a.cfg.Claude.Limits,
+		Limits:          a.limits,
+		LimitsErr:       a.limitsErr,
 		BatteryMV:       a.lastBattMV,
 	}
 	a.mu.Unlock()

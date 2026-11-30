@@ -1,0 +1,132 @@
+// Package climits reads the Claude subscription limits (5-hour session and
+// weekly) that Claude Code's /usage shows.
+//
+// It reads Claude Code's OAuth access token from the macOS Keychain and sends
+// it only to api.anthropic.com. It never refreshes the token: refresh tokens
+// rotate, and refreshing here would log Claude Code out. When the stored token
+// has expired, Fetch returns ErrTokenExpired and the caller keeps old values.
+package climits
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"os/exec"
+	"time"
+)
+
+const (
+	usageURL        = "https://api.anthropic.com/api/oauth/usage"
+	keychainService = "Claude Code-credentials"
+)
+
+var (
+	ErrNoToken      = errors.New("нет входа в Claude Code")
+	ErrTokenExpired = errors.New("токен Claude Code истёк")
+)
+
+type Window struct {
+	Percent  float64   // 0-100
+	ResetsAt time.Time // zero if unknown
+}
+
+type Limits struct {
+	FiveHour *Window
+	Week     *Window
+	Fetched  time.Time
+}
+
+func readToken(ctx context.Context) (string, time.Time, error) {
+	out, err := exec.CommandContext(ctx, "/usr/bin/security", "find-generic-password", "-s", keychainService, "-w").Output()
+	if err != nil {
+		return "", time.Time{}, ErrNoToken
+	}
+	var v struct {
+		OAuth struct {
+			AccessToken string `json:"accessToken"`
+			ExpiresAt   int64  `json:"expiresAt"`
+		} `json:"claudeAiOauth"`
+	}
+	if json.Unmarshal(bytes.TrimSpace(out), &v) != nil || v.OAuth.AccessToken == "" {
+		return "", time.Time{}, ErrNoToken
+	}
+	var exp time.Time
+	switch {
+	case v.OAuth.ExpiresAt > 1e12: // milliseconds
+		exp = time.UnixMilli(v.OAuth.ExpiresAt)
+	case v.OAuth.ExpiresAt > 0:
+		exp = time.Unix(v.OAuth.ExpiresAt, 0)
+	}
+	return v.OAuth.AccessToken, exp, nil
+}
+
+type apiWindow struct {
+	Utilization *float64 `json:"utilization"`
+	ResetsAt    *string  `json:"resets_at"`
+}
+
+func (w *apiWindow) toWindow() *Window {
+	if w == nil || w.Utilization == nil {
+		return nil
+	}
+	out := &Window{Percent: *w.Utilization}
+	if w.ResetsAt != nil {
+		if t, err := time.Parse(time.RFC3339Nano, *w.ResetsAt); err == nil {
+			out.ResetsAt = t
+		}
+	}
+	return out
+}
+
+func Fetch(ctx context.Context) (*Limits, error) {
+	token, exp, err := readToken(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if !exp.IsZero() && time.Now().After(exp) {
+		return nil, fmt.Errorf("%w (срок вышел %s)", ErrTokenExpired, exp.Local().Format("02.01 15:04"))
+	}
+
+	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, "GET", usageURL, nil)
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Authorization", "Bearer "+token)
+	req.Header.Set("anthropic-beta", "oauth-2025-04-20")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		return nil, fmt.Errorf("claude usage: %w", err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode == http.StatusUnauthorized {
+		return nil, fmt.Errorf("%w (сервер ответил 401)", ErrTokenExpired)
+	}
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("claude usage: HTTP %d", resp.StatusCode)
+	}
+	var r struct {
+		FiveHour       *apiWindow `json:"five_hour"`
+		SevenDay       *apiWindow `json:"seven_day"`
+		SevenDaySonnet *apiWindow `json:"seven_day_sonnet"`
+		SevenDayOpus   *apiWindow `json:"seven_day_opus"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&r); err != nil {
+		return nil, fmt.Errorf("claude usage: %w", err)
+	}
+	l := &Limits{FiveHour: r.FiveHour.toWindow(), Week: r.SevenDay.toWindow(), Fetched: time.Now()}
+	if l.Week == nil { // some plans only report per-model weekly windows
+		l.Week = r.SevenDaySonnet.toWindow()
+	}
+	if l.Week == nil {
+		l.Week = r.SevenDayOpus.toWindow()
+	}
+	if l.FiveHour == nil && l.Week == nil {
+		return nil, errors.New("claude usage: в ответе нет лимитов")
+	}
+	return l, nil
+}

@@ -30,6 +30,7 @@ type Config struct {
 	Claude struct {
 		Enabled     bool   `toml:"enabled"`
 		ProjectsDir string `toml:"projects_dir"`
+		Limits      bool   `toml:"limits"`
 	} `toml:"claude"`
 }
 

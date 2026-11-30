@@ -73,7 +73,7 @@ func Fetch(ctx context.Context, lat, lon float64, loc *time.Location) (*Forecast
 	q.Set("daily", "weather_code,temperature_2m_max,temperature_2m_min")
 	q.Set("wind_speed_unit", "ms")
 	q.Set("timezone", "auto")
-	q.Set("forecast_days", "3")
+	q.Set("forecast_days", "6")
 
 	ctx, cancel := context.WithTimeout(ctx, 20*time.Second)
 	defer cancel()

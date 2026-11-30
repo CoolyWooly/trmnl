@@ -7,11 +7,13 @@ import (
 	"math"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/fogleman/gg"
 
 	"trmnl/internal/calendar"
 	"trmnl/internal/ccost"
+	"trmnl/internal/climits"
 	"trmnl/internal/weather"
 )
 
@@ -33,6 +35,10 @@ type Data struct {
 
 	ClaudeEnabled bool
 	Claude        *ccost.Summary
+
+	LimitsEnabled bool
+	Limits        *climits.Limits
+	LimitsErr     string
 
 	BatteryMV int // 0 = unknown
 }
@@ -80,6 +86,9 @@ func (c *canvas) hline(x0, x1, y, lw float64) {
 	c.Stroke()
 }
 
+func (c *canvas) white() { c.SetRGB(1, 1, 1) }
+func (c *canvas) black() { c.SetRGB(0, 0, 0) }
+
 // Render draws the dashboard. The result is grayscale (antialiased); the
 // caller thresholds it to 1 bit.
 func Render(d Data) (image.Image, error) {
@@ -88,16 +97,18 @@ func Render(d Data) (image.Image, error) {
 		return nil, err
 	}
 	c := &canvas{gg.NewContext(W, H), fs}
-	c.SetRGB(1, 1, 1)
+	c.white()
 	c.Clear()
-	c.SetRGB(0, 0, 0)
+	c.black()
 
 	header(c, d)
 	weatherBlock(c, d)
 	c.SetLineWidth(2)
-	c.DrawLine(400, 82, 400, 388)
+	c.DrawLine(400, 78, 400, 390)
 	c.Stroke()
-	calendarBlock(c, d)
+	if d.CalendarEnabled {
+		calendarBlock(c, d)
+	}
 	footer(c, d)
 	return c.Image(), nil
 }
@@ -143,137 +154,164 @@ func weatherBlock(c *canvas, d Data) {
 		return
 	}
 	cur := f.Current
-	drawIcon(c.Context, weather.IconFor(cur.Code), cur.IsDay, 18, 74, 124)
+	drawIcon(c.Context, weather.IconFor(cur.Code), cur.IsDay, 18, 72, 124)
 
 	c.font(true, 96)
-	c.text(temp(cur.Temp, c), 152, 170)
+	c.text(temp(cur.Temp), 152, 168)
 
 	c.font(true, 25)
-	c.text(c.fit(weather.Describe(cur.Code), 360), 24, 230)
+	c.text(c.fit(weather.Describe(cur.Code), 360), 24, 226)
 
 	c.font(false, 19)
-	c.text(c.fit(fmt.Sprintf("Ощущается %s · ветер %.0f м/с · %d%%", temp(cur.FeelsLike, c), cur.Wind, cur.Humidity), 360), 24, 258)
-	if len(f.Daily) > 1 {
-		t := f.Daily[1]
-		c.text(c.fit(fmt.Sprintf("Завтра %s…%s, %s", temp(t.Min, c), temp(t.Max, c), strings.ToLower(weather.Describe(t.Code))), 360), 24, 284)
-	}
+	c.text(c.fit(fmt.Sprintf("Ощущается %s · ветер %.0f м/с · %d%%", temp(cur.FeelsLike), cur.Wind, cur.Humidity), 360), 24, 254)
 
-	// Next five 3-hour slots.
-	var slots []weather.Hour
-	for _, h := range f.Hourly {
-		if h.Time.After(d.Now) && h.Time.Hour()%3 == 0 {
-			slots = append(slots, h)
-			if len(slots) == 5 {
+	// Today and the next four days.
+	today := time.Date(d.Now.Year(), d.Now.Month(), d.Now.Day(), 0, 0, 0, 0, d.Now.Location())
+	var days []weather.Day
+	for _, day := range f.Daily {
+		if !day.Date.Before(today) {
+			days = append(days, day)
+			if len(days) == 5 {
 				break
 			}
 		}
 	}
-	for i, h := range slots {
+	for i, day := range days {
 		cx := 24 + 36 + float64(i)*72
-		c.font(false, 16)
-		c.textCenter(h.Time.Format("15:04"), cx, 320)
-		drawIcon(c.Context, weather.IconFor(h.Code), h.IsDay, cx-22, 326, 44)
-		c.font(true, 20)
-		c.textCenter(temp(h.Temp, c), cx, 392)
+		label := fmt.Sprintf("%s %d", wdShort[day.Date.Weekday()], day.Date.Day())
+		if i == 0 && day.Date.Equal(today) {
+			label = "сегодня"
+		}
+		weekend := day.Date.Weekday() == time.Saturday || day.Date.Weekday() == time.Sunday
+		c.font(weekend, 16)
+		c.textCenter(label, cx, 290)
+		drawIcon(c.Context, weather.IconFor(day.Code), true, cx-23, 296, 46)
+		c.font(true, 21)
+		c.textCenter(temp(day.Max), cx, 366)
+		c.font(false, 17)
+		c.textCenter(temp(day.Min), cx, 390)
 	}
 }
 
+// calendarBlock draws the current month as a grid, marks days with events and
+// shows the next upcoming event underneath.
 func calendarBlock(c *canvas, d Data) {
-	const x0, x1 = 424.0, 776.0
-	y := 96.0
-	if !d.CalendarEnabled {
-		return
-	}
-	if d.CalendarErr != "" && len(d.Events) == 0 {
-		c.font(true, 18)
-		c.text("КАЛЕНДАРЬ", x0, y)
-		c.font(false, 18)
-		c.text(c.fit(d.CalendarErr, x1-x0), x0, y+32)
-		return
-	}
-
+	const (
+		gx   = 418.0 // grid left
+		colW = 52.0
+		top  = 134.0 // first row top
+		bot  = 356.0 // last row bottom
+	)
 	now := d.Now
-	today := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, now.Location())
-	tomorrow := today.AddDate(0, 0, 1)
-	dayAfter := today.AddDate(0, 0, 2)
+	loc := now.Location()
+	first := time.Date(now.Year(), now.Month(), 1, 0, 0, 0, 0, loc)
+	daysIn := first.AddDate(0, 1, -1).Day()
+	lead := (int(first.Weekday()) + 6) % 7 // Monday first
+	rows := (lead + daysIn + 6) / 7
+	rowH := (bot - top) / float64(rows)
 
-	var todayEv, tomorrowEv []calendar.Event
+	title := []rune(monthsN[now.Month()-1])
+	title[0] = unicode.ToUpper(title[0])
+	c.font(true, 21)
+	c.text(fmt.Sprintf("%s %d", string(title), now.Year()), gx+6, 98)
+
+	for i, wd := range []string{"пн", "вт", "ср", "чт", "пт", "сб", "вс"} {
+		c.font(i >= 5, 15)
+		c.textCenter(wd, gx+colW*float64(i)+colW/2, 124)
+	}
+
+	// Which days of the month have events.
+	busy := make([]bool, daysIn+2)
 	for _, e := range d.Events {
-		s, en := e.Start.In(now.Location()), e.End.In(now.Location())
-		switch {
-		case s.Before(tomorrow) && en.After(now):
-			todayEv = append(todayEv, e)
-		case !s.Before(tomorrow) && s.Before(dayAfter):
-			tomorrowEv = append(tomorrowEv, e)
-		case e.AllDay && s.Before(dayAfter) && en.After(tomorrow):
-			tomorrowEv = append(tomorrowEv, e)
+		s, en := e.Start.In(loc), e.End.In(loc)
+		if !en.After(s) {
+			en = s.Add(time.Minute)
+		}
+		for day := 1; day <= daysIn; day++ {
+			ds := first.AddDate(0, 0, day-1)
+			if s.Before(ds.AddDate(0, 0, 1)) && en.After(ds) {
+				busy[day] = true
+			}
 		}
 	}
 
-	const rowH, headH, bottom = 31.0, 34.0, 392.0
-	section := func(title string, evs []calendar.Event, empty string) {
-		if y+headH > bottom {
-			return
+	for day := 1; day <= daysIn; day++ {
+		cell := lead + day - 1
+		col, row := cell%7, cell/7
+		cx := gx + colW*float64(col) + colW/2
+		cy := top + rowH*float64(row)
+		isToday := day == now.Day()
+		if isToday {
+			c.DrawRoundedRectangle(cx-21, cy+2, 42, rowH-4, 6)
+			c.Fill()
+			c.white()
 		}
-		c.font(true, 17)
-		c.text(title, x0, y)
-		y += 10
-		if len(evs) == 0 {
-			c.font(false, 19)
-			c.text(empty, x0, y+rowH-8)
-			y += rowH + headH - 10
-			return
+		c.font(isToday || col >= 5, 21)
+		base := cy + rowH/2 + 5
+		c.textCenter(fmt.Sprint(day), cx, base)
+		if busy[day] {
+			c.DrawCircle(cx, math.Min(base+9, cy+rowH-5), 2.6)
+			c.Fill()
 		}
-		for i, e := range evs {
-			if y+rowH > bottom {
-				break
-			}
-			if y+2*rowH > bottom && i < len(evs)-1 {
-				c.font(false, 17)
-				c.text(fmt.Sprintf("и ещё %d", len(evs)-i), x0, y+rowH-8)
-				y += rowH
-				break
-			}
-			s := e.Start.In(now.Location())
-			active := !e.AllDay && !s.After(now) && e.End.After(now)
-			if active {
-				c.DrawRectangle(x0-8, y+2, x1-x0+16, rowH-2)
-				c.Fill()
-				c.SetRGB(1, 1, 1)
-			}
-			var when string
-			switch {
-			case e.AllDay:
-				when = "весь день"
-			case s.Before(today):
-				when = "до " + e.End.In(now.Location()).Format("15:04")
-			default:
-				when = s.Format("15:04")
-			}
-			tx := x0 + 66
-			if e.AllDay {
-				c.font(false, 15)
-				tx = x0 + 82
-			} else {
-				c.font(true, 19)
-			}
-			c.text(when, x0, y+rowH-8)
-			c.font(false, 19)
-			c.text(c.fit(e.Title, x1-tx), tx, y+rowH-8)
-			c.SetRGB(0, 0, 0)
-			y += rowH
-		}
-		y += headH - 6
+		c.black()
 	}
-	section("СЕГОДНЯ", todayEv, "Больше событий нет")
-	section(fmt.Sprintf("ЗАВТРА · %s, %d %s", wdShort[tomorrow.Weekday()], tomorrow.Day(), monthsG[tomorrow.Month()-1]),
-		tomorrowEv, "Событий нет")
+
+	// Next event (or the calendar error).
+	const y = 388.0
+	if d.CalendarErr != "" && len(d.Events) == 0 {
+		c.font(false, 16)
+		c.text(c.fit(d.CalendarErr, 776-gx), gx+6, y)
+		return
+	}
+	if e, ok := nextEvent(d.Events, now); ok {
+		s := e.Start.In(loc)
+		var when string
+		switch {
+		case !s.After(now):
+			when = "сейчас"
+		case sameDay(s, now):
+			when = s.Format("15:04")
+		case sameDay(s, now.AddDate(0, 0, 1)):
+			when = "завтра " + s.Format("15:04")
+		default:
+			when = fmt.Sprintf("%s %d, %s", wdShort[s.Weekday()], s.Day(), s.Format("15:04"))
+		}
+		c.font(true, 18)
+		c.text(when, gx+6, y)
+		tx := gx + 6 + c.width(when) + 10
+		c.font(false, 18)
+		c.text(c.fit(e.Title, 778-tx), tx, y)
+	}
+}
+
+func sameDay(a, b time.Time) bool {
+	return a.Year() == b.Year() && a.YearDay() == b.YearDay()
+}
+
+// nextEvent returns the current or next timed event within the coming week.
+func nextEvent(evs []calendar.Event, now time.Time) (calendar.Event, bool) {
+	var best calendar.Event
+	found := false
+	for _, e := range evs {
+		if e.AllDay || !e.End.After(now) || e.Start.After(now.AddDate(0, 0, 7)) {
+			continue
+		}
+		if !found || e.Start.Before(best.Start) {
+			best, found = e, true
+		}
+	}
+	return best, found
 }
 
 func footer(c *canvas, d Data) {
 	c.hline(0, W, 404, 2)
-	c.font(false, 14)
-	c.textRight("обновлено "+d.Now.Format("15:04"), W-24, 474)
+	c.font(false, 13)
+	c.textRight("обновлено "+d.Now.Format("15:04"), W-24, 470)
+
+	if d.LimitsEnabled {
+		limitsFooter(c, d)
+		return
+	}
 	if !d.ClaudeEnabled || d.Claude == nil {
 		return
 	}
@@ -304,7 +342,7 @@ func footer(c *canvas, d Data) {
 	for _, v := range s.Daily {
 		maxV = math.Max(maxV, v)
 	}
-	const bx, by, bh, bw, gap = 598.0, 416.0, 42.0, 10.0, 3.0
+	const bx, by, bh, bw, gap = 598.0, 412.0, 40.0, 10.0, 3.0
 	for i, v := range s.Daily {
 		x := bx + float64(i)*(bw+gap)
 		h := 1.0
@@ -313,6 +351,67 @@ func footer(c *canvas, d Data) {
 		}
 		c.DrawRectangle(x, by+bh-h, bw, h)
 		c.Fill()
+	}
+}
+
+// limitsFooter shows the 5-hour and weekly Claude limits as bars, plus spend.
+func limitsFooter(c *canvas, d Data) {
+	c.font(true, 22)
+	c.text("Claude", 24, 449)
+
+	var five, week *climits.Window
+	if d.Limits != nil {
+		five, week = d.Limits.FiveHour, d.Limits.Week
+	}
+	gauge(c, 128, 236, "5 часов", five, d)
+	gauge(c, 392, 236, "Неделя", week, d)
+
+	if d.Limits != nil && d.LimitsErr != "" { // showing old numbers
+		c.font(false, 13)
+		c.textRight("лимиты на "+d.Limits.Fetched.Format("15:04"), W-24, 449)
+	}
+	if d.ClaudeEnabled && d.Claude != nil {
+		c.font(true, 17)
+		v := money(d.Claude.Today)
+		c.textRight(v, W-24, 428)
+		vw := c.width(v)
+		c.font(false, 14)
+		c.textRight("сегодня", W-24-vw-6, 428)
+	}
+}
+
+func gauge(c *canvas, x, w float64, label string, win *climits.Window, d Data) {
+	c.font(false, 15)
+	c.text(label, x, 426)
+	c.SetLineWidth(2)
+	c.DrawRectangle(x, 433, w, 16)
+	c.Stroke()
+	if win == nil {
+		c.font(false, 13)
+		msg := "нет данных"
+		if d.LimitsErr != "" {
+			msg = d.LimitsErr
+		}
+		c.text(c.fit(msg, w), x, 469)
+		return
+	}
+	p := math.Max(0, math.Min(100, win.Percent))
+	c.font(true, 17)
+	c.textRight(fmt.Sprintf("%.0f%%", p), x+w, 426)
+	if p > 0 {
+		c.DrawRectangle(x+3, 436, math.Max(2, (w-6)*p/100), 10)
+		c.Fill()
+	}
+	if !win.ResetsAt.IsZero() {
+		r := win.ResetsAt.In(d.Now.Location())
+		var when string
+		if sameDay(r, d.Now) {
+			when = "сброс в " + r.Format("15:04")
+		} else {
+			when = fmt.Sprintf("сброс %s %d, %s", wdShort[r.Weekday()], r.Day(), r.Format("15:04"))
+		}
+		c.font(false, 13)
+		c.text(when, x, 469)
 	}
 }
 
@@ -328,7 +427,7 @@ func money(v float64) string {
 }
 
 // temp formats a temperature as "+5°", "−12°" or "0°".
-func temp(t float64, c *canvas) string {
+func temp(t float64) string {
 	v := int(math.Round(t))
 	switch {
 	case v > 0:
