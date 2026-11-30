@@ -1,0 +1,30 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>CFBundleIdentifier</key>
+	<string>local.trmnl.bridge</string>
+	<key>CFBundleName</key>
+	<string>TRMNL Bridge</string>
+	<key>CFBundleDisplayName</key>
+	<string>TRMNL Bridge</string>
+	<key>CFBundleExecutable</key>
+	<string>trmnld</string>
+	<key>CFBundlePackageType</key>
+	<string>APPL</string>
+	<key>CFBundleShortVersionString</key>
+	<string>1.0</string>
+	<key>CFBundleVersion</key>
+	<string>1</string>
+	<key>LSMinimumSystemVersion</key>
+	<string>13.0</string>
+	<key>LSUIElement</key>
+	<true/>
+	<key>NSBluetoothAlwaysUsageDescription</key>
+	<string>TRMNL Bridge отправляет картинку на e-ink экран TRMNL по Bluetooth.</string>
+	<key>NSCalendarsFullAccessUsageDescription</key>
+	<string>TRMNL Bridge показывает события на сегодня и завтра на экране TRMNL.</string>
+	<key>NSCalendarsUsageDescription</key>
+	<string>TRMNL Bridge показывает события на сегодня и завтра на экране TRMNL.</string>
+</dict>
+</plist>

@@ -1,0 +1,6 @@
+# Factory flash dump: contains the device's Wi-Fi password and TRMNL API key.
+backup/*.bin
+
+firmware/.pio/
+daemon/build/
+.DS_Store

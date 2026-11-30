@@ -1,0 +1,19 @@
+# TRMNL Bridge settings. Restart the daemon after editing:
+#   launchctl kickstart -k gui/$(id -u)/local.trmnl.bridge
+
+# How often the screen wakes up (minutes).
+interval_minutes = 5
+
+[weather]
+city = "Астана"
+latitude = 51.1694
+longitude = 71.4491
+
+[calendar]
+enabled = true
+# Calendar titles to hide, e.g. ["Birthdays", "Holidays in Kazakhstan"]
+exclude = []
+
+[claude]
+enabled = true
+projects_dir = "~/.claude/projects"
