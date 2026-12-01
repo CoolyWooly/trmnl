@@ -34,7 +34,12 @@ for s in 16 32 128 256 512; do
 done
 iconutil -c icns "$ICON" -o "$APP/Contents/Resources/AppIcon.icns"
 
-codesign --force --deep --sign - "$APP" >/dev/null 2>&1
+# Sign with the stable local certificate (created on first build) so macOS
+# keeps the Bluetooth and Calendar permissions across rebuilds.
+source macos/signing.sh
+trmnl_codesign --identifier local.trmnl.core "$MACOS/trmnld"
+trmnl_codesign --identifier local.trmnl.calhelper "$MACOS/calhelper"
+trmnl_codesign "$APP"
 
 go build -trimpath -o build/trmnl-preview ./cmd/trmnl-preview
 
