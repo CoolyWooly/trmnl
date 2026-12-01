@@ -44,6 +44,7 @@ func main() {
 	var c *core.Core
 	if *ipc {
 		c = core.New(app.New(cfg), *cfgPath, core.NewEmitter(os.Stdout))
+		c.ExitOnStall = true                    // the app starts the core again when it exits
 		go c.ServeCommands(ctx, os.Stdin, stop) // the app quitting closes stdin
 	} else {
 		c = core.New(app.New(cfg), *cfgPath, nil)

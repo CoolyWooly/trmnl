@@ -6,10 +6,12 @@ package core
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"log"
 	"os"
 	"path/filepath"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"tinygo.org/x/bluetooth"
@@ -63,6 +65,10 @@ type Core struct {
 	app     *app.App
 	cfgPath string
 	out     *emitter // nil when not talking to the macOS app
+
+	// ExitOnStall makes Run return ErrScanStalled when the bound TRMNL is
+	// overdue. Set it only when something restarts the core (the macOS app).
+	ExitOnStall bool
 
 	mu        sync.Mutex
 	st        Status
@@ -159,10 +165,7 @@ func (c *Core) Run(ctx context.Context) error {
 			}
 		})
 		log.Printf("waiting for %s …", blelink.DeviceName)
-		r, err := link.WaitDevice(ctx, func(id string) bool {
-			want := c.app.Config().Device.ID
-			return want == "" || want == id
-		})
+		r, err := c.waitDevice(ctx, link)
 		if err != nil {
 			return err
 		}
@@ -174,6 +177,80 @@ func (c *Core) Run(ctx context.Context) error {
 		}
 	}
 	return ctx.Err()
+}
+
+const (
+	// scanGrace is how late the bound TRMNL may be before the scan counts as stuck.
+	scanGrace = 2 * time.Minute
+	// maxDeviceSleep matches the firmware's MAX_BACKOFF_SEC: a TRMNL that keeps
+	// missing the Mac still wakes at least this often.
+	maxDeviceSleep = 30 * time.Minute
+)
+
+// ErrScanStalled means the bound TRMNL did not show up when it should have.
+// CoreBluetooth can stop reporting a device to a long-running process, and
+// only a new process clears that, so Run returns and the macOS app restarts
+// the core (see Core.ExitOnStall).
+var ErrScanStalled = errors.New("TRMNL did not show up when expected, Bluetooth scan presumed stuck; exiting so the app restarts the core")
+
+// scanDeadline returns when waiting for the bound TRMNL stops being plausible.
+// nextWake is when the TRMNL was last told to wake up; zero means no deadline.
+func scanDeadline(now, nextWake time.Time, bound bool) time.Time {
+	if !bound {
+		return time.Time{} // pairing: a new TRMNL may take any time to appear
+	}
+	if nextWake.After(now) {
+		return nextWake.Add(scanGrace)
+	}
+	// The expected wake is past or unknown: the TRMNL may be backing off.
+	return now.Add(maxDeviceSleep + scanGrace)
+}
+
+// waitDevice waits for the bound TRMNL (or any, while pairing). With
+// ExitOnStall it gives up with ErrScanStalled once the deadline passes. The
+// deadline is checked against the wall clock: Go timers pause while the Mac
+// sleeps, the wall clock does not.
+func (c *Core) waitDevice(ctx context.Context, link *blelink.Link) (bluetooth.ScanResult, error) {
+	accept := func(id string) bool {
+		want := c.app.Config().Device.ID
+		return want == "" || want == id
+	}
+	if !c.ExitOnStall {
+		return link.WaitDevice(ctx, accept)
+	}
+	c.mu.Lock()
+	nextWake := c.st.NextWake
+	c.mu.Unlock()
+	deadline := scanDeadline(time.Now().Round(0), nextWake, c.app.Config().Device.ID != "")
+	if deadline.IsZero() {
+		return link.WaitDevice(ctx, accept)
+	}
+
+	wctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	var stalled atomic.Bool
+	go func() {
+		t := time.NewTicker(15 * time.Second)
+		defer t.Stop()
+		for {
+			select {
+			case <-wctx.Done():
+				return
+			case now := <-t.C:
+				if now.Round(0).After(deadline) {
+					stalled.Store(true)
+					cancel()
+					return
+				}
+			}
+		}
+	}()
+	r, err := link.WaitDevice(wctx, accept)
+	if err != nil && stalled.Load() && ctx.Err() == nil {
+		log.Printf("no %s by %s", blelink.DeviceName, deadline.Format("15:04:05"))
+		return r, ErrScanStalled
+	}
+	return r, err
 }
 
 func (c *Core) refreshAndPreview(ctx context.Context) {

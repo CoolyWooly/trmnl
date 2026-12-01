@@ -87,6 +87,16 @@ func (l *Link) WaitDevice(ctx context.Context, accept func(id string) bool) (blu
 	case r := <-found:
 		<-done
 		return r, nil
+	case err := <-done: // the scan ended without StopScan from us: CoreBluetooth refused or failed
+		select {
+		case r := <-found: // the callback fills found before it stops the scan
+			return r, nil
+		default:
+		}
+		if err == nil {
+			err = errors.New("ended by itself")
+		}
+		return bluetooth.ScanResult{}, fmt.Errorf("bluetooth scan: %w", err)
 	case <-ctx.Done():
 		l.a.StopScan()
 		<-done
