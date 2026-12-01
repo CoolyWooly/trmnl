@@ -67,13 +67,14 @@ func Open() (*Link, error) {
 	return &Link{a: a}, nil
 }
 
-// WaitDevice scans until the TRMNL advertises or ctx ends.
-func (l *Link) WaitDevice(ctx context.Context) (bluetooth.ScanResult, error) {
+// WaitDevice scans until a TRMNL that accept() approves advertises, or ctx ends.
+// accept gets the CoreBluetooth identifier of the device.
+func (l *Link) WaitDevice(ctx context.Context, accept func(id string) bool) (bluetooth.ScanResult, error) {
 	found := make(chan bluetooth.ScanResult, 1)
 	done := make(chan error, 1)
 	go func() {
 		done <- l.a.Scan(func(a *bluetooth.Adapter, r bluetooth.ScanResult) {
-			if r.HasServiceUUID(serviceUUID) || r.LocalName() == DeviceName {
+			if (r.HasServiceUUID(serviceUUID) || r.LocalName() == DeviceName) && accept(r.Address.String()) {
 				select {
 				case found <- r:
 					a.StopScan()

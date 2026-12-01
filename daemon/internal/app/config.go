@@ -1,6 +1,7 @@
 package app
 
 import (
+	"bytes"
 	_ "embed"
 	"os"
 	"path/filepath"
@@ -12,26 +13,33 @@ import (
 //go:embed default_config.toml
 var defaultConfig []byte
 
+// Config is stored as TOML and sent to the macOS app as JSON.
 type Config struct {
-	IntervalMinutes int `toml:"interval_minutes"`
+	IntervalMinutes int `toml:"interval_minutes" json:"interval_minutes"`
 
 	Weather struct {
-		City      string  `toml:"city"`
-		Latitude  float64 `toml:"latitude"`
-		Longitude float64 `toml:"longitude"`
-	} `toml:"weather"`
+		City      string  `toml:"city" json:"city"`
+		Latitude  float64 `toml:"latitude" json:"latitude"`
+		Longitude float64 `toml:"longitude" json:"longitude"`
+	} `toml:"weather" json:"weather"`
 
 	Calendar struct {
-		Enabled bool     `toml:"enabled"`
-		Helper  string   `toml:"helper"`
-		Exclude []string `toml:"exclude"`
-	} `toml:"calendar"`
+		Enabled bool     `toml:"enabled" json:"enabled"`
+		Helper  string   `toml:"helper,omitempty" json:"-"`
+		Exclude []string `toml:"exclude" json:"exclude"`
+	} `toml:"calendar" json:"calendar"`
 
 	Claude struct {
-		Enabled     bool   `toml:"enabled"`
-		ProjectsDir string `toml:"projects_dir"`
-		Limits      bool   `toml:"limits"`
-	} `toml:"claude"`
+		Enabled     bool   `toml:"enabled" json:"enabled"`
+		ProjectsDir string `toml:"projects_dir,omitempty" json:"-"`
+		Limits      bool   `toml:"limits" json:"limits"`
+	} `toml:"claude" json:"claude"`
+
+	// The TRMNL this Mac serves; empty = bind the first one that shows up.
+	Device struct {
+		ID   string `toml:"id" json:"id"`
+		Name string `toml:"name" json:"name"`
+	} `toml:"device" json:"device"`
 }
 
 func StateDir() string {
@@ -53,17 +61,57 @@ func LoadConfig(path string) (*Config, error) {
 	if _, err := toml.DecodeFile(path, &c); err != nil {
 		return nil, err
 	}
+	c.normalize()
+	return &c, nil
+}
+
+func (c *Config) normalize() {
 	if c.IntervalMinutes <= 0 {
 		c.IntervalMinutes = 5
 	}
+	if c.IntervalMinutes > 180 {
+		c.IntervalMinutes = 180
+	}
+	if c.Calendar.Exclude == nil {
+		c.Calendar.Exclude = []string{}
+	}
+}
+
+// Save writes the config atomically.
+func (c *Config) Save(path string) error {
+	var buf bytes.Buffer
+	buf.WriteString("# TRMNL settings. The TRMNL app edits this file; you can too (restart the app after).\n\n")
+	if err := toml.NewEncoder(&buf).Encode(c); err != nil {
+		return err
+	}
+	tmp := path + ".tmp"
+	if err := os.WriteFile(tmp, buf.Bytes(), 0o644); err != nil {
+		return err
+	}
+	return os.Rename(tmp, path)
+}
+
+// HelperPath is the calhelper binary: configured, or next to this executable.
+func (c *Config) HelperPath() string {
+	if c.Calendar.Helper != "" {
+		return expandHome(c.Calendar.Helper)
+	}
+	exe, _ := os.Executable()
+	return filepath.Join(filepath.Dir(exe), "calhelper")
+}
+
+func (c *Config) ProjectsPath() string {
+	if c.Claude.ProjectsDir != "" {
+		return expandHome(c.Claude.ProjectsDir)
+	}
 	home, _ := os.UserHomeDir()
-	if c.Claude.ProjectsDir == "" {
-		c.Claude.ProjectsDir = "~/.claude/projects"
+	return filepath.Join(home, ".claude", "projects")
+}
+
+func expandHome(p string) string {
+	if strings.HasPrefix(p, "~") {
+		home, _ := os.UserHomeDir()
+		return home + p[1:]
 	}
-	c.Claude.ProjectsDir = strings.Replace(c.Claude.ProjectsDir, "~", home, 1)
-	if c.Calendar.Helper == "" {
-		exe, _ := os.Executable()
-		c.Calendar.Helper = filepath.Join(filepath.Dir(exe), "calhelper")
-	}
-	return &c, nil
+	return p
 }

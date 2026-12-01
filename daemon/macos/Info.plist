@@ -3,28 +3,38 @@
 <plist version="1.0">
 <dict>
 	<key>CFBundleIdentifier</key>
-	<string>local.trmnl.bridge</string>
+	<string>local.trmnl.app</string>
 	<key>CFBundleName</key>
-	<string>TRMNL Bridge</string>
+	<string>TRMNL</string>
 	<key>CFBundleDisplayName</key>
-	<string>TRMNL Bridge</string>
+	<string>TRMNL</string>
 	<key>CFBundleExecutable</key>
-	<string>trmnld</string>
+	<string>TRMNL</string>
+	<key>CFBundleIconFile</key>
+	<string>AppIcon</string>
 	<key>CFBundlePackageType</key>
 	<string>APPL</string>
 	<key>CFBundleShortVersionString</key>
-	<string>1.0</string>
+	<string>2.0</string>
 	<key>CFBundleVersion</key>
-	<string>1</string>
+	<string>2</string>
+	<key>CFBundleDevelopmentRegion</key>
+	<string>ru</string>
+	<key>CFBundleLocalizations</key>
+	<array>
+		<string>ru</string>
+	</array>
 	<key>LSMinimumSystemVersion</key>
-	<string>13.0</string>
+	<string>15.0</string>
+	<key>LSApplicationCategoryType</key>
+	<string>public.app-category.utilities</string>
 	<key>LSUIElement</key>
 	<true/>
 	<key>NSBluetoothAlwaysUsageDescription</key>
-	<string>TRMNL Bridge отправляет картинку на e-ink экран TRMNL по Bluetooth.</string>
+	<string>TRMNL отправляет картинку на e-ink экран по Bluetooth.</string>
 	<key>NSCalendarsFullAccessUsageDescription</key>
-	<string>TRMNL Bridge показывает события на сегодня и завтра на экране TRMNL.</string>
+	<string>TRMNL отмечает дни с событиями и показывает ближайшее событие на экране.</string>
 	<key>NSCalendarsUsageDescription</key>
-	<string>TRMNL Bridge показывает события на сегодня и завтра на экране TRMNL.</string>
+	<string>TRMNL отмечает дни с событиями и показывает ближайшее событие на экране.</string>
 </dict>
 </plist>

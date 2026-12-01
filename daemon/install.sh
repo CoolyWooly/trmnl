@@ -1,55 +1,66 @@
 #!/bin/zsh
-# Installs TRMNL Bridge into ~/Applications and starts it at login (LaunchAgent).
-#   ./install.sh            build, install, (re)start
-#   ./install.sh uninstall  stop and remove the LaunchAgent (keeps the app and config)
+# Installs TRMNL.app into ~/Applications, turns on "open at login" and starts it.
+# Also removes the older background daemon ("TRMNL Bridge"), if present.
+#   ./install.sh            build, install, start
+#   ./install.sh uninstall  quit the app and remove it from login items
 set -euo pipefail
 cd "${0:A:h}"
 
-LABEL="local.trmnl.bridge"
-AGENT="$HOME/Library/LaunchAgents/$LABEL.plist"
-APP="$HOME/Applications/TRMNL Bridge.app"
-LOG="$HOME/Library/Logs/trmnl-bridge.log"
+APP="$HOME/Applications/TRMNL.app"
+AGENT="$HOME/Library/LaunchAgents/local.trmnl.app.plist"
 
-stop() {
-  launchctl bootout "gui/$(id -u)/$LABEL" 2>/dev/null || true
+quit_app() {
+  osascript -e 'tell application id "local.trmnl.app" to quit' >/dev/null 2>&1 || true
+  pkill -f "TRMNL.app/Contents/MacOS/TRMNL" 2>/dev/null || true
+  sleep 1
+}
+
+remove_old_bridge() {
+  launchctl bootout "gui/$(id -u)/local.trmnl.bridge" 2>/dev/null || true
+  rm -f "$HOME/Library/LaunchAgents/local.trmnl.bridge.plist"
   pkill -f "TRMNL Bridge.app/Contents/MacOS/trmnld" 2>/dev/null || true
+  rm -rf "$HOME/Applications/TRMNL Bridge.app"
 }
 
 if [[ "${1:-}" == "uninstall" ]]; then
-  stop
+  quit_app
   rm -f "$AGENT"
-  echo "LaunchAgent removed. App: $APP, config: ~/Library/Application Support/trmnl/"
+  echo "TRMNL quit and removed from login items. App: $APP, settings: ~/Library/Application Support/trmnl/"
   exit 0
 fi
 
 ./build.sh
-stop
-mkdir -p "$HOME/Applications" "$HOME/Library/LaunchAgents" "$HOME/Library/Logs"
+quit_app
+remove_old_bridge
+mkdir -p "$HOME/Applications" "$(dirname "$AGENT")"
 rm -rf "$APP"
-cp -R "build/TRMNL Bridge.app" "$APP"
+cp -R build/TRMNL.app "$APP"
 
+# Open at login (the app's settings toggle manages the same file).
 cat > "$AGENT" <<EOF
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
 	<key>Label</key>
-	<string>$LABEL</string>
+	<string>local.trmnl.app</string>
 	<key>ProgramArguments</key>
 	<array>
-		<string>$APP/Contents/MacOS/trmnld</string>
-		<string>-log</string>
-		<string>$LOG</string>
+		<string>$APP/Contents/MacOS/TRMNL</string>
+		<string>--background</string>
 	</array>
 	<key>RunAtLoad</key>
 	<true/>
 	<key>KeepAlive</key>
-	<true/>
+	<dict>
+		<key>SuccessfulExit</key>
+		<false/>
+	</dict>
 	<key>ProcessType</key>
 	<string>Interactive</string>
 </dict>
 </plist>
 EOF
 
-launchctl bootstrap "gui/$(id -u)" "$AGENT"
-echo "TRMNL Bridge started. Log: $LOG"
+open "$APP"
+echo "TRMNL installed and started. Log: ~/Library/Logs/trmnl.log"

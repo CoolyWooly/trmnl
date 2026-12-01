@@ -1,0 +1,318 @@
+// Package core runs the TRMNL bridge: it keeps data fresh, waits for the
+// device over BLE, serves it frames, and reports its state to the macOS app
+// as JSON lines (see ipc.go).
+package core
+
+import (
+	"context"
+	"encoding/json"
+	"log"
+	"os"
+	"path/filepath"
+	"sync"
+	"time"
+
+	"tinygo.org/x/bluetooth"
+
+	"trmnl/internal/app"
+	"trmnl/internal/blelink"
+	"trmnl/internal/epd"
+	"trmnl/internal/render"
+)
+
+// Session is the outcome of one device wake.
+type Session struct {
+	At         time.Time `json:"at"`
+	OK         bool      `json:"ok"`
+	Error      string    `json:"error,omitempty"`
+	BatteryMV  int       `json:"battery_mv"`
+	BatteryPct int       `json:"battery_pct"`
+	RSSI       int       `json:"rssi"`
+	Wake       string    `json:"wake"`
+	Sent       bool      `json:"sent"` // false: picture unchanged, only told to sleep
+	Bytes      int       `json:"bytes"`
+	Millis     int64     `json:"millis"`
+}
+
+// Phases of the bridge.
+const (
+	PhaseStarting  = "starting"
+	PhaseBluetooth = "bluetooth_unavailable"
+	PhasePairing   = "pairing" // no device bound yet: waiting for any TRMNL
+	PhaseWaiting   = "waiting" // waiting for the bound TRMNL to wake up
+	PhaseConnected = "connected"
+)
+
+type Status struct {
+	Phase          string       `json:"phase"`
+	BluetoothError string       `json:"bluetooth_error,omitempty"`
+	DeviceID       string       `json:"device_id"`
+	DeviceName     string       `json:"device_name"`
+	Last           *Session     `json:"last,omitempty"`
+	LastOK         *Session     `json:"last_ok,omitempty"`
+	NextWake       time.Time    `json:"next_wake"`
+	ScreenPNG      string       `json:"screen_png"`
+	ScreenAt       time.Time    `json:"screen_at"`
+	PreviewPNG     string       `json:"preview_png"`
+	PreviewAt      time.Time    `json:"preview_at"`
+	PushPending    bool         `json:"push_pending"`
+	Sources        []app.Source `json:"sources"`
+}
+
+type Core struct {
+	app     *app.App
+	cfgPath string
+	out     *emitter // nil when not talking to the macOS app
+
+	mu        sync.Mutex
+	st        Status
+	forceFull bool
+	refreshCh chan struct{}
+}
+
+func New(a *app.App, cfgPath string, out *emitter) *Core {
+	c := &Core{app: a, cfgPath: cfgPath, out: out, refreshCh: make(chan struct{}, 1)}
+	c.st.Phase = PhaseStarting
+	c.st.ScreenPNG = filepath.Join(app.StateDir(), "screen.png")
+	c.st.PreviewPNG = filepath.Join(app.StateDir(), "preview.png")
+	c.loadStatus()
+	cfg := a.Config()
+	c.st.DeviceID, c.st.DeviceName = cfg.Device.ID, cfg.Device.Name
+	return c
+}
+
+func statusPath() string { return filepath.Join(app.StateDir(), "status.json") }
+
+func (c *Core) loadStatus() {
+	b, err := os.ReadFile(statusPath())
+	if err != nil {
+		return
+	}
+	var old Status
+	if json.Unmarshal(b, &old) == nil {
+		c.st.Last, c.st.LastOK, c.st.NextWake, c.st.ScreenAt = old.Last, old.LastOK, old.NextWake, old.ScreenAt
+	}
+}
+
+// update changes the status under the lock, then persists and publishes it.
+func (c *Core) update(f func(*Status)) {
+	c.mu.Lock()
+	f(&c.st)
+	c.st.Sources = c.app.Sources()
+	c.st.PushPending = c.forceFull
+	snap := c.st
+	c.mu.Unlock()
+
+	if b, err := json.MarshalIndent(snap, "", "  "); err == nil {
+		_ = os.WriteFile(statusPath(), b, 0o644)
+	}
+	c.out.send(message{Type: "status", Status: &snap})
+}
+
+func (c *Core) publishConfig() {
+	cfg := c.app.Config()
+	c.out.send(message{Type: "config", Config: &cfg})
+}
+
+// Run serves the device until ctx ends.
+func (c *Core) Run(ctx context.Context) error {
+	c.publishConfig()
+	c.refreshAndPreview(ctx)
+
+	go func() { // keep data and the preview fresh
+		t := time.NewTicker(time.Minute)
+		defer t.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-t.C:
+			case <-c.refreshCh:
+			}
+			c.refreshAndPreview(ctx)
+		}
+	}()
+
+	var link *blelink.Link
+	for link == nil {
+		l, err := blelink.Open()
+		if err == nil {
+			link = l
+			break
+		}
+		log.Printf("%v", err)
+		c.update(func(s *Status) { s.Phase, s.BluetoothError = PhaseBluetooth, err.Error() })
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(15 * time.Second):
+		}
+	}
+
+	for ctx.Err() == nil {
+		c.update(func(s *Status) {
+			s.BluetoothError = ""
+			if s.DeviceID == "" {
+				s.Phase = PhasePairing
+			} else {
+				s.Phase = PhaseWaiting
+			}
+		})
+		log.Printf("waiting for %s …", blelink.DeviceName)
+		r, err := link.WaitDevice(ctx, func(id string) bool {
+			want := c.app.Config().Device.ID
+			return want == "" || want == id
+		})
+		if err != nil {
+			return err
+		}
+		c.serve(link, r)
+		// The device stops advertising once served; don't catch its tail.
+		select {
+		case <-ctx.Done():
+		case <-time.After(3 * time.Second):
+		}
+	}
+	return ctx.Err()
+}
+
+func (c *Core) refreshAndPreview(ctx context.Context) {
+	c.app.Refresh(ctx)
+	if _, bw, err := c.app.Frame(0); err == nil {
+		if err := app.SavePNG(c.st.PreviewPNG, bw); err == nil {
+			c.update(func(s *Status) { s.PreviewAt = time.Now() })
+			return
+		}
+	}
+	c.update(func(*Status) {})
+}
+
+// Refresh refetches all data now and pushes a full refresh at the next wake.
+func (c *Core) Refresh() {
+	c.app.Invalidate()
+	c.mu.Lock()
+	c.forceFull = true
+	c.mu.Unlock()
+	select {
+	case c.refreshCh <- struct{}{}:
+	default:
+	}
+}
+
+// SetConfig applies and saves a new config from the macOS app.
+func (c *Core) SetConfig(cfg *app.Config) error {
+	if err := cfg.Save(c.cfgPath); err != nil {
+		return err
+	}
+	c.app.SetConfig(cfg)
+	c.update(func(s *Status) { s.DeviceID, s.DeviceName = cfg.Device.ID, cfg.Device.Name })
+	c.publishConfig()
+	select {
+	case c.refreshCh <- struct{}{}:
+	default:
+	}
+	return nil
+}
+
+// Forget unbinds the device; the next TRMNL that wakes up gets bound.
+func (c *Core) Forget() error {
+	cfg := c.app.Config()
+	cfg.Device.ID, cfg.Device.Name = "", ""
+	return c.SetConfig(&cfg)
+}
+
+func (c *Core) serve(link *blelink.Link, r bluetooth.ScanResult) {
+	t0 := time.Now()
+	sess := &Session{At: t0, RSSI: int(r.RSSI)}
+	id := r.Address.String()
+	c.update(func(s *Status) { s.Phase = PhaseConnected })
+
+	err := c.session(link, r, sess)
+	sess.Millis = time.Since(t0).Milliseconds()
+	if err != nil {
+		sess.Error = err.Error()
+		log.Printf("session failed after %dms: %v", sess.Millis, err)
+	} else {
+		sess.OK = true
+	}
+
+	// First contact with an unbound TRMNL binds it.
+	if cfg := c.app.Config(); cfg.Device.ID == "" && sess.BatteryMV > 0 {
+		cfg.Device.ID = id
+		cfg.Device.Name = r.LocalName()
+		if cfg.Device.Name == "" {
+			cfg.Device.Name = blelink.DeviceName
+		}
+		log.Printf("bound to %s (%s)", cfg.Device.Name, id)
+		if err := c.SetConfig(&cfg); err != nil {
+			log.Printf("save config: %v", err)
+		}
+	}
+
+	c.update(func(s *Status) {
+		s.Last = sess
+		if sess.OK {
+			s.LastOK = sess
+		}
+	})
+}
+
+func (c *Core) session(link *blelink.Link, r bluetooth.ScanResult, sess *Session) error {
+	s, err := link.Connect(r)
+	if err != nil {
+		return err
+	}
+	defer s.Close()
+
+	st, err := s.ReadStatus()
+	if err != nil {
+		return err
+	}
+	sess.BatteryMV, sess.Wake = int(st.BatteryMV), st.WakeName()
+	sess.BatteryPct = render.BatteryPercent(int(st.BatteryMV))
+	log.Printf("device: wake=%s battery=%dmV screen_crc=%08x since_full=%d missed=%d fw=%d (rssi %d)",
+		st.WakeName(), st.BatteryMV, st.ImageCRC, st.SinceFull, st.Missed, st.FW, r.RSSI)
+
+	bitmap, bw, err := c.app.Frame(int(st.BatteryMV))
+	if err != nil {
+		return err
+	}
+	crc := epd.CRC(bitmap)
+	sleep := c.app.SleepSeconds(time.Now())
+	next := time.Now().Add(time.Duration(sleep) * time.Second)
+
+	c.mu.Lock()
+	force := c.forceFull
+	c.mu.Unlock()
+
+	if crc == st.ImageCRC && !force {
+		if err := s.Sleep(sleep); err != nil {
+			return err
+		}
+		log.Printf("unchanged; sleep %ds", sleep)
+		c.update(func(s *Status) { s.NextWake = next })
+		return nil
+	}
+
+	comp := epd.PackBits(bitmap)
+	full := force || st.Wake == 2 // a button press or "refresh now" gets a clean full refresh
+	err = s.SendImage(comp, crc, full, sleep, false)
+	if err != nil {
+		log.Printf("fast transfer failed (%v); retrying with acknowledged writes", err)
+		err = s.SendImage(comp, crc, full, sleep, true)
+	}
+	if err != nil {
+		return err
+	}
+	sess.Sent, sess.Bytes = true, len(comp)
+	log.Printf("sent %d bytes (crc %08x); sleep %ds", len(comp), crc, sleep)
+
+	c.mu.Lock()
+	c.forceFull = false
+	c.mu.Unlock()
+	if err := app.SavePNG(c.st.ScreenPNG, bw); err != nil {
+		log.Printf("save screen.png: %v", err)
+	}
+	c.update(func(s *Status) { s.NextWake, s.ScreenAt = next, time.Now() })
+	return nil
+}

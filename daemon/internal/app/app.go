@@ -1,4 +1,4 @@
-// Package app keeps the dashboard data fresh and serves frames to the device.
+// Package app keeps the dashboard data fresh and renders frames.
 package app
 
 import (
@@ -27,17 +27,28 @@ const (
 	limitsTTL   = 4 * time.Minute
 )
 
+// Source is the state of one data source, shown in the macOS app.
+type Source struct {
+	Name    string    `json:"name"`
+	Enabled bool      `json:"enabled"`
+	OK      bool      `json:"ok"`
+	Error   string    `json:"error,omitempty"`
+	At      time.Time `json:"at"` // last successful fetch
+}
+
 type App struct {
-	cfg *Config
 	loc *time.Location
 
 	mu         sync.Mutex
+	cfg        *Config
 	wx         *weather.Forecast
 	wxErr      string
 	wxAt       time.Time
+	wxOK       time.Time
 	events     []calendar.Event
 	calErr     string
 	calAt      time.Time
+	calOK      time.Time
 	claude     *ccost.Summary
 	claudeAt   time.Time
 	limits     *climits.Limits
@@ -48,28 +59,63 @@ type App struct {
 
 func New(cfg *Config) *App { return &App{cfg: cfg, loc: time.Local} }
 
+func (a *App) Config() Config {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return *a.cfg
+}
+
+// SetConfig swaps the config and makes every source refetch.
+func (a *App) SetConfig(c *Config) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if c.Weather.Latitude != a.cfg.Weather.Latitude || c.Weather.Longitude != a.cfg.Weather.Longitude {
+		a.wx = nil
+	}
+	a.cfg = c
+	a.invalidateLocked()
+}
+
+// Invalidate makes the next Refresh refetch everything.
+func (a *App) Invalidate() {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.invalidateLocked()
+}
+
+func (a *App) invalidateLocked() {
+	a.wxAt, a.calAt, a.claudeAt, a.limitsAt = time.Time{}, time.Time{}, time.Time{}, time.Time{}
+}
+
 // Refresh re-fetches whatever is stale. Failures keep the last good data.
 func (a *App) Refresh(ctx context.Context) {
 	now := time.Now()
-	var wg sync.WaitGroup
+	a.mu.Lock()
+	cfg := *a.cfg
+	needWx := now.Sub(a.wxAt) > weatherTTL
+	needCal := cfg.Calendar.Enabled && now.Sub(a.calAt) > calendarTTL
+	needClaude := cfg.Claude.Enabled && now.Sub(a.claudeAt) > claudeTTL
+	needLimits := cfg.Claude.Limits && now.Sub(a.limitsAt) > limitsTTL
+	a.mu.Unlock()
 
-	if now.Sub(a.wxAt) > weatherTTL {
+	var wg sync.WaitGroup
+	if needWx {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			f, err := weather.Fetch(ctx, a.cfg.Weather.Latitude, a.cfg.Weather.Longitude, a.loc)
+			f, err := weather.Fetch(ctx, cfg.Weather.Latitude, cfg.Weather.Longitude, a.loc)
 			a.mu.Lock()
 			defer a.mu.Unlock()
 			if err != nil {
 				log.Printf("weather: %v", err)
-				a.wxErr = err.Error()
+				a.wxErr = "нет связи с Open-Meteo"
 				a.wxAt = now.Add(-weatherTTL + time.Minute) // retry in a minute
 				return
 			}
-			a.wx, a.wxErr, a.wxAt = f, "", now
+			a.wx, a.wxErr, a.wxAt, a.wxOK = f, "", now, now
 		}()
 	}
-	if a.cfg.Calendar.Enabled && now.Sub(a.calAt) > calendarTTL {
+	if needCal {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
@@ -79,7 +125,7 @@ func (a *App) Refresh(ctx context.Context) {
 			if week := time.Date(now.Year(), now.Month(), now.Day()+8, 0, 0, 0, 0, a.loc); week.After(to) {
 				to = week
 			}
-			evs, err := calendar.Fetch(ctx, a.cfg.Calendar.Helper, from, to, a.cfg.Calendar.Exclude)
+			evs, err := calendar.Fetch(ctx, cfg.HelperPath(), from, to, cfg.Calendar.Exclude)
 			a.mu.Lock()
 			defer a.mu.Unlock()
 			a.calAt = now
@@ -92,14 +138,14 @@ func (a *App) Refresh(ctx context.Context) {
 				}
 				return
 			}
-			a.events, a.calErr = evs, ""
+			a.events, a.calErr, a.calOK = evs, "", now
 		}()
 	}
-	if a.cfg.Claude.Enabled && now.Sub(a.claudeAt) > claudeTTL {
+	if needClaude {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			s, err := ccost.Compute(a.cfg.Claude.ProjectsDir, now)
+			s, err := ccost.Compute(cfg.ProjectsPath(), now)
 			a.mu.Lock()
 			defer a.mu.Unlock()
 			a.claudeAt = now
@@ -110,7 +156,7 @@ func (a *App) Refresh(ctx context.Context) {
 			a.claude = s
 		}()
 	}
-	if a.cfg.Claude.Limits && now.Sub(a.limitsAt) > limitsTTL {
+	if needLimits {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
@@ -134,6 +180,25 @@ func (a *App) Refresh(ctx context.Context) {
 		}()
 	}
 	wg.Wait()
+}
+
+// Sources reports the state of each data source.
+func (a *App) Sources() []Source {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	src := []Source{
+		{Name: "Погода", Enabled: true, OK: a.wx != nil && a.wxErr == "", Error: a.wxErr, At: a.wxOK},
+		{Name: "Календарь", Enabled: a.cfg.Calendar.Enabled, OK: a.calErr == "" && !a.calOK.IsZero(), Error: a.calErr, At: a.calOK},
+	}
+	cost := Source{Name: "Расходы Claude Code", Enabled: a.cfg.Claude.Enabled}
+	if a.claude != nil {
+		cost.OK, cost.At = true, a.claude.Computed
+	}
+	lim := Source{Name: "Лимиты Claude", Enabled: a.cfg.Claude.Limits, Error: a.limitsErr}
+	if a.limits != nil {
+		lim.OK, lim.At = a.limitsErr == "", a.limits.Fetched
+	}
+	return append(src, cost, lim)
 }
 
 // Frame renders the dashboard and returns the panel bitmap plus the 1-bit image.
@@ -169,7 +234,7 @@ func (a *App) Frame(batteryMV int) ([]byte, *image.Gray, error) {
 
 // SleepSeconds aligns the next wake to the interval grid (…:00, :05, :10 …).
 func (a *App) SleepSeconds(now time.Time) uint16 {
-	iv := time.Duration(a.cfg.IntervalMinutes) * time.Minute
+	iv := time.Duration(a.Config().IntervalMinutes) * time.Minute
 	next := now.Truncate(iv).Add(iv)
 	d := next.Sub(now)
 	if d < iv/3 {

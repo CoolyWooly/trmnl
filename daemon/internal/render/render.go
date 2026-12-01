@@ -120,7 +120,7 @@ func header(c *canvas, d Data) {
 
 	x := float64(W - 24)
 	if d.BatteryMV > 0 {
-		pct := batteryPercent(d.BatteryMV)
+		pct := BatteryPercent(d.BatteryMV)
 		bw, bh := 34.0, 17.0
 		bx, by := x-bw-3, 30.0-bh/2-1
 		c.SetLineWidth(2)
@@ -438,7 +438,7 @@ func temp(t float64) string {
 	return "0°"
 }
 
-func batteryPercent(mv int) int {
+func BatteryPercent(mv int) int {
 	pts := [][2]float64{{3300, 0}, {3500, 5}, {3600, 12}, {3650, 20}, {3700, 33}, {3750, 45}, {3800, 57}, {3900, 72}, {4000, 85}, {4100, 95}, {4150, 100}}
 	v := float64(mv)
 	if v <= pts[0][0] {

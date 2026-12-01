@@ -1,5 +1,4 @@
-# TRMNL Bridge settings. Restart the daemon after editing:
-#   launchctl kickstart -k gui/$(id -u)/local.trmnl.bridge
+# TRMNL settings. The TRMNL app edits this file; you can too (restart the app after).
 
 # How often the screen wakes up (minutes).
 interval_minutes = 5
@@ -17,8 +16,12 @@ exclude = []
 [claude]
 # Spend estimated from local Claude Code logs.
 enabled = true
-projects_dir = "~/.claude/projects"
 # 5-hour and weekly subscription limits (like /usage in Claude Code).
 # Reads Claude Code's OAuth token from the Keychain and sends it only to
-# api.anthropic.com; never refreshes it. Off until you turn it on.
+# api.anthropic.com; never refreshes it.
 limits = false
+
+[device]
+# Filled in when a TRMNL is connected; empty = take the first one found.
+id = ""
+name = ""

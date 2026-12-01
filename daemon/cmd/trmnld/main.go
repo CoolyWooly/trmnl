@@ -1,6 +1,9 @@
-// trmnld feeds a TRMNL e-paper display over Bluetooth LE from this Mac.
-// It must run from the "TRMNL Bridge.app" bundle (see build.sh): macOS kills
-// processes that touch Bluetooth without a usage description in Info.plist.
+// trmnld is the TRMNL bridge core: it renders the dashboard and feeds it to the
+// TRMNL over Bluetooth LE. The TRMNL macOS app runs it with -ipc and talks to
+// it over stdin/stdout (see internal/core/ipc.go); it can also run on its own.
+//
+// It must run from inside the app bundle: macOS kills processes that touch
+// Bluetooth without a usage description in Info.plist.
 package main
 
 import (
@@ -13,13 +16,13 @@ import (
 	"syscall"
 
 	"trmnl/internal/app"
-	"trmnl/internal/blelink"
-	"trmnl/internal/bridge"
+	"trmnl/internal/core"
 )
 
 func main() {
 	cfgPath := flag.String("config", filepath.Join(app.StateDir(), "config.toml"), "config file")
 	logPath := flag.String("log", "", "append the log to this file instead of stderr")
+	ipc := flag.Bool("ipc", false, "talk to the macOS app over stdin/stdout")
 	flag.Parse()
 	log.SetFlags(log.Ldate | log.Ltime)
 	if *logPath != "" {
@@ -36,16 +39,17 @@ func main() {
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+	log.Printf("core start; config %s; interval %d min; device %q", *cfgPath, cfg.IntervalMinutes, cfg.Device.ID)
 
-	log.Printf("config %s; interval %d min", *cfgPath, cfg.IntervalMinutes)
-	a := app.New(cfg)
-	a.Refresh(ctx)
-
-	link, err := blelink.Open()
-	if err != nil {
+	var c *core.Core
+	if *ipc {
+		c = core.New(app.New(cfg), *cfgPath, core.NewEmitter(os.Stdout))
+		go c.ServeCommands(ctx, os.Stdin, stop) // the app quitting closes stdin
+	} else {
+		c = core.New(app.New(cfg), *cfgPath, nil)
+	}
+	if err := c.Run(ctx); err != nil && ctx.Err() == nil {
 		log.Fatal(err)
 	}
-	if err := bridge.Run(ctx, a, link); err != nil && ctx.Err() == nil {
-		log.Fatal(err)
-	}
+	log.Printf("core stop")
 }
