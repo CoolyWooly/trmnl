@@ -4,6 +4,7 @@
 // draw it on the e-paper panel, deep sleep until the next timer or button press.
 
 #include <Arduino.h>
+#include <LittleFS.h>
 #include <NimBLEDevice.h>
 #include <bb_epaper.h>
 #include <driver/rtc_io.h>
@@ -28,8 +29,12 @@
 #define ADV_WINDOW_TIMER_MS 12000 // how long to wait for the Mac after a timer wake
 #define ADV_WINDOW_LONG_MS  30000 // after a button press or reset
 #define SESSION_TIMEOUT_MS  30000 // max time connected
-#define FULL_REFRESH_EVERY  12    // fast refreshes between full (anti-ghosting) refreshes
+#define FULL_REFRESH_EVERY  12    // partial refreshes between full (anti-ghosting) refreshes
 #define DEV_CYCLE_SEC       20    // DEV_NO_DEEP_SLEEP: pause between cycles
+
+// The panel controller loses its RAM in deep sleep, but a partial (non-flashing)
+// refresh needs the previous frame too. Keep it in flash, PackBits-compressed.
+#define PREV_PATH "/screen.pb"
 
 // ---- State kept across deep sleep (and software resets) ----
 #define RTC_MAGIC 0x54524d31 // "TRM1"
@@ -57,7 +62,8 @@ static volatile uint32_t g_received = 0;      // highest contiguous byte receive
 static volatile bool g_force_full = false;
 
 static uint8_t *g_comp = nullptr;  // compressed image from the Mac
-static uint8_t *g_image = nullptr; // decoded 1-bpp bitmap
+static uint8_t *g_image = nullptr; // two 1-bpp planes: new bitmap, then the one on screen now
+#define g_prev (g_image + IMG_BYTES)
 
 static NimBLECharacteristic *g_ctrl = nullptr;
 static BBEPAPER bbep;
@@ -244,16 +250,53 @@ static void ble_start(const StatusPacket &st) {
   Serial.println("advertising");
 }
 
-static void draw_image(bool full) {
+static bool fs_ready() {
+  static bool mounted = false;
+  if (!mounted) mounted = LittleFS.begin(true); // formats the partition on first use
+  if (!mounted) Serial.println("LittleFS mount failed");
+  return mounted;
+}
+
+// Load the frame that is on screen now into g_prev. False if it is missing or does
+// not match rtc.image_crc: then only a full refresh is safe.
+static bool load_prev() {
+  if (rtc.image_crc == 0 || !fs_ready()) return false;
+  File f = LittleFS.open(PREV_PATH, "r");
+  if (!f) return false;
+  size_t len = f.size();
+  uint8_t *buf = (len && len <= MAX_COMPRESSED) ? (uint8_t *)malloc(len) : nullptr;
+  bool ok = buf && f.read(buf, len) == len && packbits_decode(buf, len, g_prev, IMG_BYTES) == IMG_BYTES &&
+            crc32_ieee(g_prev, IMG_BYTES) == rtc.image_crc;
+  free(buf);
+  f.close();
+  if (!ok) Serial.println("previous frame unusable");
+  return ok;
+}
+
+static void save_prev() {
+  if (!fs_ready()) return;
+  File f = LittleFS.open(PREV_PATH, "w");
+  bool ok = f && f.write(g_comp, g_expected_len) == g_expected_len;
+  if (f) f.close();
+  if (!ok) {
+    Serial.println("saving frame failed");
+    LittleFS.remove(PREV_PATH); // a stale file must not be mistaken for the screen
+  }
+}
+
+// Partial: only pixels that differ from g_prev change, no flashing. Full: the panel
+// flashes black/white to clear ghosting.
+static void draw_image(bool partial) {
   uint32_t t0 = millis();
   bbep.setPanelType(EP75_800x480);
   bbep.initIO(EPD_DC, EPD_RST, EPD_BUSY, EPD_CS, EPD_MOSI, EPD_SCK, 8000000);
   bbep.setMemoryMode(BBEP_MODE_1BPP);
   bbep.setBuffer(g_image);
-  bbep.writePlane();
-  bbep.refresh(full ? REFRESH_FULL : REFRESH_FAST, true);
+  bbep.writePlane(PLANE_0);              // new frame
+  if (partial) bbep.writePlane(PLANE_1); // old frame, to diff against
+  bbep.refresh(partial ? REFRESH_PARTIAL : REFRESH_FULL, true);
   bbep.sleep(DEEP_SLEEP);
-  Serial.printf("drawn (%s) in %lu ms\n", full ? "full" : "fast", (unsigned long)(millis() - t0));
+  Serial.printf("drawn (%s) in %lu ms\n", partial ? "partial" : "full", (unsigned long)(millis() - t0));
 }
 
 [[noreturn]] static void go_to_sleep(uint32_t sec) {
@@ -286,7 +329,7 @@ void setup() {
   pinMode(PIN_BUTTON, INPUT_PULLUP);
 
   g_comp = (uint8_t *)malloc(MAX_COMPRESSED);
-  g_image = (uint8_t *)malloc(IMG_BYTES);
+  g_image = (uint8_t *)malloc(2 * IMG_BYTES);
 
   StatusPacket st = {};
   st.proto = PROTO_VERSION;
@@ -334,8 +377,9 @@ void setup() {
   }
 
   if (g_have_image) {
-    bool full = g_force_full || rtc.since_full >= FULL_REFRESH_EVERY || rtc.image_crc == 0;
-    draw_image(full);
+    bool full = g_force_full || rtc.since_full >= FULL_REFRESH_EVERY || !load_prev();
+    draw_image(!full);
+    save_prev();
     rtc.image_crc = g_expected_crc;
     rtc.since_full = full ? 0 : rtc.since_full + 1;
   }

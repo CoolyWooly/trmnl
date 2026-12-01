@@ -10,7 +10,7 @@
 #define TRMNL_CTRL_UUID     "7e1a0004-5c2b-4c6e-9a51-7f1b0e2d3c40" // write + notify
 
 #define PROTO_VERSION 1
-#define FW_VERSION    1
+#define FW_VERSION    2
 
 #define IMG_W     800
 #define IMG_H     480
@@ -55,7 +55,7 @@ struct StatusPacket {
   uint16_t battery_mv;
   uint32_t image_crc;      // CRC32 of the bitmap currently on screen (0 = unknown)
   uint16_t fw_version;
-  uint16_t since_full;     // fast refreshes since the last full refresh
+  uint16_t since_full;     // partial refreshes since the last full refresh
   uint16_t missed;         // consecutive wakes with no Mac
   uint16_t reserved;
 };
