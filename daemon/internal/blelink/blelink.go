@@ -67,45 +67,71 @@ func Open() (*Link, error) {
 	return &Link{a: a}, nil
 }
 
+// scanRestartEvery: CoreBluetooth stops a running scan when Bluetooth goes off,
+// which happens on every Mac sleep, and does not resume it on wake. A scan that
+// is started again picks up from there.
+const scanRestartEvery = 30 * time.Second
+
 // WaitDevice scans until a TRMNL that accept() approves advertises, or ctx ends.
 // accept gets the CoreBluetooth identifier of the device.
 func (l *Link) WaitDevice(ctx context.Context, accept func(id string) bool) (bluetooth.ScanResult, error) {
 	found := make(chan bluetooth.ScanResult, 1)
-	done := make(chan error, 1)
-	go func() {
-		done <- l.a.Scan(func(a *bluetooth.Adapter, r bluetooth.ScanResult) {
-			if (r.HasServiceUUID(serviceUUID) || r.LocalName() == DeviceName) && accept(r.Address.String()) {
-				select {
-				case found <- r:
-					a.StopScan()
-				default:
-				}
+	// Runs on the CoreBluetooth queue: never block here, and leave StopScan to
+	// this goroutine (two concurrent StopScan calls can deadlock the queue).
+	onResult := func(_ *bluetooth.Adapter, r bluetooth.ScanResult) {
+		if (r.HasServiceUUID(serviceUUID) || r.LocalName() == DeviceName) && accept(r.Address.String()) {
+			select {
+			case found <- r:
+			default:
 			}
-		})
-	}()
-	select {
-	case r := <-found:
-		<-done
-		return r, nil
-	case err := <-done: // the scan ended without StopScan from us: CoreBluetooth refused or failed
+		}
+	}
+	restart := time.NewTicker(scanRestartEvery)
+	defer restart.Stop()
+	for {
+		done := make(chan error, 1)
+		go func() { done <- l.a.Scan(onResult) }()
 		select {
-		case r := <-found: // the callback fills found before it stops the scan
+		case r := <-found:
+			l.stopScan(done)
+			return r, nil
+		case err := <-done: // the scan ended without StopScan from us: CoreBluetooth refused or failed
+			if err == nil {
+				err = errors.New("ended by itself")
+			}
+			return bluetooth.ScanResult{}, fmt.Errorf("bluetooth scan: %w", err)
+		case <-restart.C:
+			l.stopScan(done)
+		case <-ctx.Done():
+			l.stopScan(done)
+			select {
+			case r := <-found: // raced with cancellation
+				return r, nil
+			default:
+			}
+			return bluetooth.ScanResult{}, ctx.Err()
+		}
+		select {
+		case r := <-found: // seen while the scan was stopping
 			return r, nil
 		default:
 		}
-		if err == nil {
-			err = errors.New("ended by itself")
+	}
+}
+
+// stopScan stops the scan whose Scan call reports to done and waits for it to
+// return. StopScan fails while Scan has not registered yet, so it is retried.
+func (l *Link) stopScan(done <-chan error) {
+	for {
+		if l.a.StopScan() == nil {
+			<-done
+			return
 		}
-		return bluetooth.ScanResult{}, fmt.Errorf("bluetooth scan: %w", err)
-	case <-ctx.Done():
-		l.a.StopScan()
-		<-done
 		select {
-		case r := <-found: // raced with cancellation
-			return r, nil
-		default:
+		case <-done:
+			return
+		case <-time.After(10 * time.Millisecond):
 		}
-		return bluetooth.ScanResult{}, ctx.Err()
 	}
 }
 
