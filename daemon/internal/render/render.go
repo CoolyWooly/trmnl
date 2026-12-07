@@ -446,8 +446,8 @@ func limitsFooter(c *canvas, d Data) {
 	if d.Limits != nil {
 		five, week = d.Limits.FiveHour, d.Limits.Week
 	}
-	gauge(c, 128, 236, "5 часов", five, d)
-	gauge(c, 392, 236, "Неделя", week, d)
+	gauge(c, 128, 236, "5 часов", five, 5*time.Hour, d)
+	gauge(c, 392, 236, "Неделя", week, 7*24*time.Hour, d)
 
 	if d.Limits != nil && d.LimitsErr != "" { // showing old numbers
 		c.font(false, 13)
@@ -463,7 +463,13 @@ func limitsFooter(c *canvas, d Data) {
 	}
 }
 
-func gauge(c *canvas, x, w float64, label string, win *climits.Window, d Data) {
+// paceFraction is the share of the window that has passed: where the bar
+// would be if the limit were spent evenly.
+func paceFraction(resets, now time.Time, span time.Duration) float64 {
+	return math.Max(0, math.Min(1, 1-resets.Sub(now).Seconds()/span.Seconds()))
+}
+
+func gauge(c *canvas, x, w float64, label string, win *climits.Window, span time.Duration, d Data) {
 	c.font(false, 15)
 	c.text(label, x, 426)
 	c.SetLineWidth(2)
@@ -486,6 +492,16 @@ func gauge(c *canvas, x, w float64, label string, win *climits.Window, d Data) {
 		c.Fill()
 	}
 	if !win.ResetsAt.IsZero() {
+		// Even-pace tick: fill past it means spending faster than the window allows.
+		// It sticks out of the frame, with a white gap so it shows over the fill too.
+		tx := x + 3 + (w-6)*paceFraction(win.ResetsAt, d.Now, span)
+		c.white()
+		c.DrawRectangle(tx-3, 436, 6, 10)
+		c.Fill()
+		c.black()
+		c.DrawRectangle(tx-1, 429, 2, 25)
+		c.Fill()
+
 		r := win.ResetsAt.In(d.Now.Location())
 		var when string
 		if sameDay(r, d.Now) {

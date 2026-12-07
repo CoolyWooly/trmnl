@@ -2,6 +2,7 @@ package render
 
 import (
 	"image/png"
+	"math"
 	"os"
 	"testing"
 	"time"
@@ -70,6 +71,24 @@ func TestRenderSample(t *testing.T) {
 				t.Fatal(err)
 			}
 			f.Close()
+		}
+	}
+}
+
+func TestPaceFraction(t *testing.T) {
+	now := time.Date(2026, 12, 7, 12, 0, 0, 0, time.UTC)
+	for _, c := range []struct {
+		resets time.Time
+		want   float64
+	}{
+		{now.Add(5 * time.Hour), 0},   // window just started
+		{now.Add(2 * time.Hour), 0.6}, // 3 of 5 hours passed
+		{now, 1},
+		{now.Add(-time.Hour), 1},    // stale reset time
+		{now.Add(9 * time.Hour), 0}, // clock skew
+	} {
+		if got := paceFraction(c.resets, now, 5*time.Hour); math.Abs(got-c.want) > 1e-9 {
+			t.Errorf("resets %v: got %v, want %v", c.resets, got, c.want)
 		}
 	}
 }
