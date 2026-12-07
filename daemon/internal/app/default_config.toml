@@ -21,6 +21,15 @@ enabled = true
 # api.anthropic.com; never refreshes it.
 limits = false
 
+[jira]
+# Your open Jira Cloud issues on the left, in place of the 5-day forecast.
+# The API token (id.atlassian.com → Security → API tokens) goes to the Keychain:
+#   security add-generic-password -s trmnl-jira -a you@company.com -w
+enabled = false
+url = "https://company.atlassian.net"
+email = ""
+jql = "assignee = currentUser() AND statusCategory != Done ORDER BY priority DESC, updated DESC"
+
 [device]
 # Filled in when a TRMNL is connected; empty = take the first one found.
 id = ""

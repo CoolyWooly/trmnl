@@ -14,6 +14,7 @@ import (
 	"trmnl/internal/calendar"
 	"trmnl/internal/ccost"
 	"trmnl/internal/climits"
+	"trmnl/internal/jira"
 	"trmnl/internal/weather"
 )
 
@@ -39,6 +40,10 @@ type Data struct {
 	LimitsEnabled bool
 	Limits        *climits.Limits
 	LimitsErr     string
+
+	JiraEnabled bool
+	Jira        []jira.Issue
+	JiraErr     string
 
 	BatteryMV int // 0 = unknown
 }
@@ -102,7 +107,12 @@ func Render(d Data) (image.Image, error) {
 	c.black()
 
 	header(c, d)
-	weatherBlock(c, d)
+	if d.JiraEnabled {
+		weatherCompact(c, d)
+		jiraBlock(c, d)
+	} else {
+		weatherBlock(c, d)
+	}
 	c.SetLineWidth(2)
 	c.DrawLine(400, 78, 400, 390)
 	c.Stroke()
@@ -190,6 +200,79 @@ func weatherBlock(c *canvas, d Data) {
 		c.textCenter(temp(day.Max), cx, 366)
 		c.font(false, 17)
 		c.textCenter(temp(day.Min), cx, 390)
+	}
+}
+
+// weatherCompact is the current weather in one strip, leaving room for Jira.
+func weatherCompact(c *canvas, d Data) {
+	f := d.Weather
+	if f == nil {
+		c.font(true, 22)
+		c.text("Погода недоступна", 24, 116)
+		return
+	}
+	cur := f.Current
+	drawIcon(c.Context, weather.IconFor(cur.Code), cur.IsDay, 18, 76, 62)
+	c.font(true, 52)
+	t := temp(cur.Temp)
+	c.text(t, 88, 128)
+	x := 88 + c.width(t) + 14
+	w := 384 - x
+	c.font(true, 18)
+	c.text(c.fit(weather.Describe(cur.Code), w), x, 97)
+	c.font(false, 15)
+	c.text(c.fit("ощущается "+temp(cur.FeelsLike), w), x, 117)
+	c.text(c.fit(fmt.Sprintf("ветер %.0f м/с · %d%%", cur.Wind, cur.Humidity), w), x, 136)
+}
+
+// jiraBlock lists Jira issues under the compact weather: a filled square
+// marks an issue in progress, an empty one an issue still to do.
+func jiraBlock(c *canvas, d Data) {
+	const x0, x1, top, rowH = 24.0, 384.0, 192.0, 29.0
+	c.hline(x0, x1, 154, 1)
+	c.font(true, 20)
+	c.text("Jira", x0, 180)
+	n := len(d.Jira)
+	if n > 0 {
+		lbl := fmt.Sprint(n)
+		if n >= jira.MaxIssues {
+			lbl += "+"
+		}
+		c.font(false, 15)
+		c.textRight(lbl, x1, 180)
+	}
+	if n == 0 {
+		msg := "Нет открытых задач"
+		if d.JiraErr != "" {
+			msg = d.JiraErr
+		}
+		c.font(false, 16)
+		c.text(c.fit(msg, x1-x0), x0, top+20)
+		return
+	}
+
+	c.font(true, 15)
+	keyW := 0.0
+	for _, is := range d.Jira {
+		keyW = math.Max(keyW, c.width(is.Key))
+	}
+	sx := x0 + 18 + keyW + 10
+	for i, is := range d.Jira {
+		base := top + float64(i)*rowH + 20
+		if base > 396 {
+			break
+		}
+		c.SetLineWidth(1.5)
+		c.DrawRectangle(x0+1, base-11, 10, 10)
+		if is.InProgress {
+			c.Fill()
+		} else {
+			c.Stroke()
+		}
+		c.font(true, 15)
+		c.text(is.Key, x0+18, base)
+		c.font(false, 17)
+		c.text(c.fit(is.Summary, x1-sx), sx, base)
 	}
 }
 

@@ -35,6 +35,14 @@ type Config struct {
 		Limits      bool   `toml:"limits" json:"limits"`
 	} `toml:"claude" json:"claude"`
 
+	// Jira Cloud issues; the API token is in the Keychain (see internal/jira).
+	Jira struct {
+		Enabled bool   `toml:"enabled" json:"enabled"`
+		URL     string `toml:"url" json:"url"`
+		Email   string `toml:"email" json:"email"`
+		JQL     string `toml:"jql" json:"jql"`
+	} `toml:"jira" json:"jira"`
+
 	// The TRMNL this Mac serves; empty = bind the first one that shows up.
 	Device struct {
 		ID   string `toml:"id" json:"id"`
@@ -74,6 +82,9 @@ func (c *Config) normalize() {
 	}
 	if c.Calendar.Exclude == nil {
 		c.Calendar.Exclude = []string{}
+	}
+	if c.Jira.JQL == "" {
+		c.Jira.JQL = "assignee = currentUser() AND statusCategory != Done ORDER BY priority DESC, updated DESC"
 	}
 }
 

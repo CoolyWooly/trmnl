@@ -78,6 +78,22 @@ cd daemon && ./install.sh
 (таблица в [daemon/internal/ccost/ccost.go](daemon/internal/ccost/ccost.go)). При
 подписке это условная стоимость, а не реальный счёт.
 
+### Задачи Jira
+
+Если включить Jira, то слева вместо прогноза на 5 дней показываются ваши задачи
+из Jira Cloud (■ в работе, □ ещё не начата), а погода на сегодня ужимается в одну
+полосу. Настройки в разделе `[jira]` файла `config.toml`: `enabled`, `url`
+(`https://компания.atlassian.net`), `email` и `jql` (по умолчанию ваши незакрытые
+задачи). API-токен создаётся на id.atlassian.com → Security → API tokens и хранится
+в Связке ключей, а не в конфиге:
+
+```bash
+security add-generic-password -s trmnl-jira -a you@company.com -w
+```
+
+Команда спросит токен. Приложение отправляет его только на адрес из `url` и только
+по HTTPS.
+
 ### Лимиты Claude
 
 Переключатель «Лимиты Claude» в настройках (`limits = true` в `[claude]`) включает полосы «5 часов» и «Неделя», те же

@@ -16,6 +16,7 @@ import (
 	"trmnl/internal/ccost"
 	"trmnl/internal/climits"
 	"trmnl/internal/epd"
+	"trmnl/internal/jira"
 	"trmnl/internal/render"
 	"trmnl/internal/weather"
 )
@@ -25,6 +26,7 @@ const (
 	calendarTTL = 4 * time.Minute
 	claudeTTL   = 4 * time.Minute
 	limitsTTL   = 4 * time.Minute
+	jiraTTL     = 4 * time.Minute
 )
 
 // Source is the state of one data source, shown in the macOS app.
@@ -54,6 +56,10 @@ type App struct {
 	limits     *climits.Limits
 	limitsErr  string
 	limitsAt   time.Time
+	issues     []jira.Issue
+	jiraErr    string
+	jiraAt     time.Time
+	jiraOK     time.Time
 	lastBattMV int
 }
 
@@ -84,7 +90,7 @@ func (a *App) Invalidate() {
 }
 
 func (a *App) invalidateLocked() {
-	a.wxAt, a.calAt, a.claudeAt, a.limitsAt = time.Time{}, time.Time{}, time.Time{}, time.Time{}
+	a.wxAt, a.calAt, a.claudeAt, a.limitsAt, a.jiraAt = time.Time{}, time.Time{}, time.Time{}, time.Time{}, time.Time{}
 }
 
 // Refresh re-fetches whatever is stale. Failures keep the last good data.
@@ -96,6 +102,7 @@ func (a *App) Refresh(ctx context.Context) {
 	needCal := cfg.Calendar.Enabled && now.Sub(a.calAt) > calendarTTL
 	needClaude := cfg.Claude.Enabled && now.Sub(a.claudeAt) > claudeTTL
 	needLimits := cfg.Claude.Limits && now.Sub(a.limitsAt) > limitsTTL
+	needJira := cfg.Jira.Enabled && now.Sub(a.jiraAt) > jiraTTL
 	a.mu.Unlock()
 
 	var wg sync.WaitGroup
@@ -179,6 +186,26 @@ func (a *App) Refresh(ctx context.Context) {
 			a.limits, a.limitsErr = l, ""
 		}()
 	}
+	if needJira {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			is, err := jira.Fetch(ctx, cfg.Jira.URL, cfg.Jira.Email, cfg.Jira.JQL)
+			a.mu.Lock()
+			defer a.mu.Unlock()
+			a.jiraAt = now
+			if err != nil {
+				log.Printf("jira: %v", err)
+				if errors.Is(err, jira.ErrNoToken) || errors.Is(err, jira.ErrAuth) {
+					a.jiraErr = err.Error()
+				} else {
+					a.jiraErr = "Jira недоступна"
+				}
+				return
+			}
+			a.issues, a.jiraErr, a.jiraOK = is, "", now
+		}()
+	}
 	wg.Wait()
 }
 
@@ -198,7 +225,8 @@ func (a *App) Sources() []Source {
 	if a.limits != nil {
 		lim.OK, lim.At = a.limitsErr == "", a.limits.Fetched
 	}
-	return append(src, cost, lim)
+	jr := Source{Name: "Jira", Enabled: a.cfg.Jira.Enabled, OK: a.jiraErr == "" && !a.jiraOK.IsZero(), Error: a.jiraErr, At: a.jiraOK}
+	return append(src, cost, lim, jr)
 }
 
 // Frame renders the dashboard and returns the panel bitmap plus the 1-bit image.
@@ -220,6 +248,9 @@ func (a *App) Frame(batteryMV int) ([]byte, *image.Gray, error) {
 		LimitsEnabled:   a.cfg.Claude.Limits,
 		Limits:          a.limits,
 		LimitsErr:       a.limitsErr,
+		JiraEnabled:     a.cfg.Jira.Enabled,
+		Jira:            a.issues,
+		JiraErr:         a.jiraErr,
 		BatteryMV:       a.lastBattMV,
 	}
 	a.mu.Unlock()

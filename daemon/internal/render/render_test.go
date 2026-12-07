@@ -10,11 +10,12 @@ import (
 	"trmnl/internal/ccost"
 	"trmnl/internal/climits"
 	"trmnl/internal/epd"
+	"trmnl/internal/jira"
 	"trmnl/internal/weather"
 )
 
-// TestRenderSample renders fixed data in both footer modes.
-// Set RENDER_OUT=/path/prefix to write prefix-limits.png and prefix-cost.png.
+// TestRenderSample renders fixed data in both footer modes and with Jira.
+// Set RENDER_OUT=/path/prefix to write prefix-limits.png, prefix-cost.png and prefix-jira.png.
 func TestRenderSample(t *testing.T) {
 	loc := time.FixedZone("ALMT", 5*3600)
 	now := time.Date(2026, 11, 30, 14, 20, 0, 0, loc)
@@ -39,10 +40,22 @@ func TestRenderSample(t *testing.T) {
 		{Title: "Звонок с банком по поводу ипотеки и рефинансирования", Start: at(30, 16, 30), End: at(30, 17, 0)},
 	}
 
-	for _, mode := range []string{"limits", "cost"} {
+	issues := []jira.Issue{
+		{Key: "LP-142", Summary: "Возврат платежа по ссылке при частичной отмене заказа", InProgress: true},
+		{Key: "CS-87", Summary: "Кросс-селл: рекомендации в корзине", InProgress: true},
+		{Key: "LP-150", Summary: "Логи вебхуков банка"},
+		{Key: "AIG-9", Summary: "Лимиты на ключ в ai-gateway"},
+		{Key: "CS-91", Summary: "Убрать старый эндпоинт популярности"},
+		{Key: "PUSH-1203", Summary: "Ретраи для APNs при 429"},
+		{Key: "LP-151", Summary: "README для сервиса"},
+		{Key: "LP-152", Summary: "Не должна поместиться"},
+	}
+
+	for _, mode := range []string{"limits", "cost", "jira"} {
 		d := Data{
 			Now: now, City: "Астана", Weather: wx, CalendarEnabled: true, Events: evs,
-			ClaudeEnabled: true, Claude: cc, LimitsEnabled: mode == "limits", Limits: lim, BatteryMV: 3920,
+			ClaudeEnabled: true, Claude: cc, LimitsEnabled: mode != "cost", Limits: lim, BatteryMV: 3920,
+			JiraEnabled: mode == "jira", Jira: issues,
 		}
 		img, err := Render(d)
 		if err != nil {
