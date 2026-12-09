@@ -24,3 +24,17 @@ func TestScanDeadline(t *testing.T) {
 		}
 	}
 }
+
+func TestSteadyBattery(t *testing.T) {
+	cases := []struct{ prev, mv, want int }{
+		{0, 4054, 4054},    // nothing shown yet
+		{4054, 4050, 4050}, // drain is shown
+		{4054, 4062, 4054}, // noise up is ignored
+		{4054, 4120, 4120}, // charged
+	}
+	for _, c := range cases {
+		if got := steadyBattery(c.prev, c.mv); got != c.want {
+			t.Errorf("steadyBattery(%d, %d) = %d, want %d", c.prev, c.mv, got, c.want)
+		}
+	}
+}

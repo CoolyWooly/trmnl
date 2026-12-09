@@ -185,7 +185,18 @@ const (
 	// maxDeviceSleep matches the firmware's MAX_BACKOFF_SEC: a TRMNL that keeps
 	// missing the Mac still wakes at least this often.
 	maxDeviceSleep = 30 * time.Minute
+	// chargeJumpMV is a rise well above the ADC noise (≤8 mV seen): the TRMNL was charged.
+	chargeJumpMV = 30
 )
+
+// steadyBattery keeps the shown voltage from creeping up on ADC noise: it only
+// falls, unless the reading jumps by more than chargeJumpMV.
+func steadyBattery(prev, mv int) int {
+	if prev == 0 || mv < prev || mv > prev+chargeJumpMV {
+		return mv
+	}
+	return prev
+}
 
 // ErrScanStalled means the bound TRMNL did not show up when it should have.
 // CoreBluetooth can stop reporting a device to a long-running process, and
@@ -345,12 +356,18 @@ func (c *Core) session(link *blelink.Link, r bluetooth.ScanResult, sess *Session
 	if err != nil {
 		return err
 	}
-	sess.BatteryMV, sess.Wake = int(st.BatteryMV), st.WakeName()
-	sess.BatteryPct = render.BatteryPercent(int(st.BatteryMV))
+	c.mu.Lock()
+	prevMV := 0
+	if c.st.LastOK != nil {
+		prevMV = c.st.LastOK.BatteryMV
+	}
+	c.mu.Unlock()
+	sess.BatteryMV, sess.Wake = steadyBattery(prevMV, int(st.BatteryMV)), st.WakeName()
+	sess.BatteryPct = render.BatteryPercent(sess.BatteryMV)
 	log.Printf("device: wake=%s battery=%dmV screen_crc=%08x since_full=%d missed=%d fw=%d (rssi %d)",
 		st.WakeName(), st.BatteryMV, st.ImageCRC, st.SinceFull, st.Missed, st.FW, r.RSSI)
 
-	bitmap, bw, err := c.app.Frame(int(st.BatteryMV))
+	bitmap, bw, err := c.app.Frame(sess.BatteryMV)
 	if err != nil {
 		return err
 	}

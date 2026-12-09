@@ -547,7 +547,7 @@ func BatteryPercent(mv int) int {
 		if v <= pts[i][0] {
 			a, b := pts[i-1], pts[i]
 			p := a[1] + (v-a[0])/(b[0]-a[0])*(b[1]-a[1])
-			return int(math.Round(p/5) * 5)
+			return int(math.Round(p))
 		}
 	}
 	return 100
