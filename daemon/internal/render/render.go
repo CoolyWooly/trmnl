@@ -14,21 +14,22 @@ import (
 	"trmnl/internal/calendar"
 	"trmnl/internal/ccost"
 	"trmnl/internal/climits"
-	"trmnl/internal/jira"
-	"trmnl/internal/weather"
 )
 
 const (
 	W = 800
 	H = 480
+
+	// The picture fills the left half between the header and footer lines.
+	PictureW = 399
+	PictureH = 340
 )
 
 type Data struct {
-	Now  time.Time
-	City string
+	Now time.Time
 
-	Weather    *weather.Forecast
-	WeatherErr string
+	Picture    image.Image // black and white, PictureW × PictureH; nil = none yet
+	PictureErr string
 
 	CalendarEnabled bool
 	Events          []calendar.Event
@@ -40,10 +41,6 @@ type Data struct {
 	LimitsEnabled bool
 	Limits        *climits.Limits
 	LimitsErr     string
-
-	JiraEnabled bool
-	Jira        []jira.Issue
-	JiraErr     string
 
 	BatteryMV int // 0 = unknown
 }
@@ -107,14 +104,9 @@ func Render(d Data) (image.Image, error) {
 	c.black()
 
 	header(c, d)
-	if d.JiraEnabled {
-		weatherCompact(c, d)
-		jiraBlock(c, d)
-	} else {
-		weatherBlock(c, d)
-	}
+	pictureBlock(c, d)
 	c.SetLineWidth(2)
-	c.DrawLine(400, 78, 400, 390)
+	c.DrawLine(400, 62, 400, 404)
 	c.Stroke()
 	if d.CalendarEnabled {
 		calendarBlock(c, d)
@@ -128,11 +120,10 @@ func header(c *canvas, d Data) {
 	c.font(true, 30)
 	c.text(fmt.Sprintf("%s, %d %s", weekdays[now.Weekday()], now.Day(), monthsG[now.Month()-1]), 24, 44)
 
-	x := float64(W - 24)
 	if d.BatteryMV > 0 {
 		pct := BatteryPercent(d.BatteryMV)
 		bw, bh := 34.0, 17.0
-		bx, by := x-bw-3, 30.0-bh/2-1
+		bx, by := W-24-bw-3, 30.0-bh/2-1
 		c.SetLineWidth(2)
 		c.DrawRectangle(bx, by, bw, bh)
 		c.Stroke()
@@ -143,136 +134,20 @@ func header(c *canvas, d Data) {
 		c.font(true, 19)
 		lbl := fmt.Sprintf("%d%%", pct)
 		c.textRight(lbl, bx-8, 37)
-		x = bx - 8 - c.width(lbl) - 22
-	}
-	if d.City != "" {
-		c.font(false, 19)
-		c.textRight(d.City, x, 37)
 	}
 	c.hline(0, W, 62, 2)
 }
 
-func weatherBlock(c *canvas, d Data) {
-	f := d.Weather
-	if f == nil {
-		c.font(true, 24)
-		c.text("Погода недоступна", 24, 130)
-		if d.WeatherErr != "" {
-			c.font(false, 16)
-			c.text(c.fit(d.WeatherErr, 350), 24, 160)
-		}
+func pictureBlock(c *canvas, d Data) {
+	if d.Picture != nil {
+		c.DrawImage(d.Picture, 0, 63)
 		return
 	}
-	cur := f.Current
-	drawIcon(c.Context, weather.IconFor(cur.Code), cur.IsDay, 18, 72, 124)
-
-	c.font(true, 96)
-	c.text(temp(cur.Temp), 152, 168)
-
-	c.font(true, 25)
-	c.text(c.fit(weather.Describe(cur.Code), 360), 24, 226)
-
-	c.font(false, 19)
-	c.text(c.fit(fmt.Sprintf("Ощущается %s · ветер %.0f м/с · %d%%", temp(cur.FeelsLike), cur.Wind, cur.Humidity), 360), 24, 254)
-
-	// Today and the next four days.
-	today := time.Date(d.Now.Year(), d.Now.Month(), d.Now.Day(), 0, 0, 0, 0, d.Now.Location())
-	var days []weather.Day
-	for _, day := range f.Daily {
-		if !day.Date.Before(today) {
-			days = append(days, day)
-			if len(days) == 5 {
-				break
-			}
-		}
-	}
-	for i, day := range days {
-		cx := 24 + 36 + float64(i)*72
-		label := fmt.Sprintf("%s %d", wdShort[day.Date.Weekday()], day.Date.Day())
-		if i == 0 && day.Date.Equal(today) {
-			label = "сегодня"
-		}
-		weekend := day.Date.Weekday() == time.Saturday || day.Date.Weekday() == time.Sunday
-		c.font(weekend, 16)
-		c.textCenter(label, cx, 290)
-		drawIcon(c.Context, weather.IconFor(day.Code), true, cx-23, 296, 46)
-		c.font(true, 21)
-		c.textCenter(temp(day.Max), cx, 366)
-		c.font(false, 17)
-		c.textCenter(temp(day.Min), cx, 390)
-	}
-}
-
-// weatherCompact is the current weather in one strip, leaving room for Jira.
-func weatherCompact(c *canvas, d Data) {
-	f := d.Weather
-	if f == nil {
-		c.font(true, 22)
-		c.text("Погода недоступна", 24, 116)
-		return
-	}
-	cur := f.Current
-	drawIcon(c.Context, weather.IconFor(cur.Code), cur.IsDay, 18, 76, 62)
-	c.font(true, 52)
-	t := temp(cur.Temp)
-	c.text(t, 88, 128)
-	x := 88 + c.width(t) + 14
-	w := 384 - x
-	c.font(true, 18)
-	c.text(c.fit(weather.Describe(cur.Code), w), x, 97)
-	c.font(false, 15)
-	c.text(c.fit("ощущается "+temp(cur.FeelsLike), w), x, 117)
-	c.text(c.fit(fmt.Sprintf("ветер %.0f м/с · %d%%", cur.Wind, cur.Humidity), w), x, 136)
-}
-
-// jiraBlock lists Jira issues under the compact weather: a filled square
-// marks an issue in progress, an empty one an issue still to do.
-func jiraBlock(c *canvas, d Data) {
-	const x0, x1, top, rowH = 24.0, 384.0, 192.0, 29.0
-	c.hline(x0, x1, 154, 1)
-	c.font(true, 20)
-	c.text("Jira", x0, 180)
-	n := len(d.Jira)
-	if n > 0 {
-		lbl := fmt.Sprint(n)
-		if n >= jira.MaxIssues {
-			lbl += "+"
-		}
-		c.font(false, 15)
-		c.textRight(lbl, x1, 180)
-	}
-	if n == 0 {
-		msg := "Нет открытых задач"
-		if d.JiraErr != "" {
-			msg = d.JiraErr
-		}
+	c.font(true, 24)
+	c.text("Картинка недоступна", 24, 130)
+	if d.PictureErr != "" {
 		c.font(false, 16)
-		c.text(c.fit(msg, x1-x0), x0, top+20)
-		return
-	}
-
-	c.font(true, 15)
-	keyW := 0.0
-	for _, is := range d.Jira {
-		keyW = math.Max(keyW, c.width(is.Key))
-	}
-	sx := x0 + 18 + keyW + 10
-	for i, is := range d.Jira {
-		base := top + float64(i)*rowH + 20
-		if base > 396 {
-			break
-		}
-		c.SetLineWidth(1.5)
-		c.DrawRectangle(x0+1, base-11, 10, 10)
-		if is.InProgress {
-			c.Fill()
-		} else {
-			c.Stroke()
-		}
-		c.font(true, 15)
-		c.text(is.Key, x0+18, base)
-		c.font(false, 17)
-		c.text(c.fit(is.Summary, x1-sx), sx, base)
+		c.text(c.fit(d.PictureErr, 350), 24, 160)
 	}
 }
 
@@ -523,18 +398,6 @@ func money(v float64) string {
 	default:
 		return fmt.Sprintf("$%.2f", v)
 	}
-}
-
-// temp formats a temperature as "+5°", "−12°" or "0°".
-func temp(t float64) string {
-	v := int(math.Round(t))
-	switch {
-	case v > 0:
-		return fmt.Sprintf("+%d°", v)
-	case v < 0:
-		return fmt.Sprintf("−%d°", -v)
-	}
-	return "0°"
 }
 
 func BatteryPercent(mv int) int {

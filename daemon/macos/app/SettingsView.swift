@@ -45,9 +45,6 @@ struct SettingsView: View {
                     Text("Чаще — свежее данные, но быстрее садится батарея. По кнопке на TRMNL экран обновляется сразу.")
                         .font(.caption).foregroundStyle(.secondary)
                 }
-                Section("Погода") {
-                    CitySearch(weather: binding.weather)
-                }
                 Section("Календарь macOS") {
                     Toggle("Отмечать дни с событиями и показывать ближайшее", isOn: binding.calendar.enabled)
                     TextField("Скрыть календари", text: $excludeText, prompt: Text("через запятую, например: Дни рождения"))
@@ -89,79 +86,6 @@ struct SettingsView: View {
             }
             .padding([.horizontal, .bottom], 20)
             .padding(.top, 6)
-        }
-    }
-}
-
-/// City search through the Open-Meteo geocoding API.
-struct CitySearch: View {
-    @Binding var weather: BridgeConfig.Weather
-    @State private var query = ""
-    @State private var results: [Place] = []
-    @State private var searching = false
-    @State private var error: String?
-
-    struct Place: Decodable, Identifiable, Hashable {
-        var id: Int
-        var name: String
-        var latitude: Double
-        var longitude: Double
-        var country: String?
-        var admin1: String?
-        var label: String { [name, admin1, country].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: ", ") }
-    }
-
-    var body: some View {
-        LabeledContent("Город") {
-            Text("\(weather.city) · \(String(format: "%.2f, %.2f", weather.latitude, weather.longitude))")
-                .foregroundStyle(.secondary)
-        }
-        HStack {
-            TextField("Найти город", text: $query)
-                .onSubmit(search)
-            Button(action: search) {
-                if searching { ProgressView().controlSize(.small) } else { Text("Найти") }
-            }
-            .disabled(query.trimmingCharacters(in: .whitespaces).isEmpty || searching)
-        }
-        if let error {
-            Text(error).font(.caption).foregroundStyle(.red)
-        }
-        ForEach(results) { p in
-            Button {
-                weather = .init(city: p.name, latitude: p.latitude, longitude: p.longitude)
-                results = []
-                query = ""
-            } label: {
-                HStack {
-                    Text(p.label)
-                    Spacer()
-                    Image(systemName: "checkmark").opacity(p.name == weather.city ? 1 : 0)
-                }
-                .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-        }
-    }
-
-    private func search() {
-        let q = query.trimmingCharacters(in: .whitespaces)
-        guard !q.isEmpty else { return }
-        var c = URLComponents(string: "https://geocoding-api.open-meteo.com/v1/search")!
-        c.queryItems = [.init(name: "name", value: q), .init(name: "count", value: "6"),
-                        .init(name: "language", value: "ru"), .init(name: "format", value: "json")]
-        searching = true
-        error = nil
-        Task {
-            defer { searching = false }
-            do {
-                let (data, _) = try await URLSession.shared.data(from: c.url!)
-                struct Resp: Decodable { var results: [Place]? }
-                results = try JSONDecoder().decode(Resp.self, from: data).results ?? []
-                if results.isEmpty { error = "Ничего не нашлось" }
-            } catch {
-                self.error = "Поиск недоступен: \(error.localizedDescription)"
-            }
         }
     }
 }

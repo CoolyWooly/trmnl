@@ -42,11 +42,6 @@ struct CoreStatus: Codable, Equatable {
 }
 
 struct BridgeConfig: Codable, Equatable {
-    struct Weather: Codable, Equatable {
-        var city: String
-        var latitude: Double
-        var longitude: Double
-    }
     struct Calendar: Codable, Equatable {
         var enabled: Bool
         var exclude: [String]?
@@ -60,7 +55,6 @@ struct BridgeConfig: Codable, Equatable {
         var name: String
     }
     var intervalMinutes: Int
-    var weather: Weather
     var calendar: Calendar
     var claude: Claude
     var device: Device
