@@ -19,6 +19,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"sync"
 	"time"
 )
@@ -32,6 +33,21 @@ var (
 	ErrNoToken      = errors.New("нет входа в Claude Code")
 	ErrTokenExpired = errors.New("токен Claude Code истёк")
 )
+
+// RateLimited is HTTP 429: ask again only after Wait.
+type RateLimited struct{ Wait time.Duration }
+
+func (e RateLimited) Error() string {
+	return fmt.Sprintf("claude usage: HTTP 429, повтор через %s", e.Wait)
+}
+
+// retryAfter reads a Retry-After header in seconds, 15 minutes if it has none.
+func retryAfter(h string) time.Duration {
+	if s, err := strconv.Atoi(h); err == nil && s > 0 {
+		return time.Duration(s) * time.Second
+	}
+	return 15 * time.Minute
+}
 
 type Window struct {
 	Percent  float64   // 0-100
@@ -186,6 +202,9 @@ func fetch(ctx context.Context) (*Limits, error) {
 	defer resp.Body.Close()
 	if resp.StatusCode == http.StatusUnauthorized {
 		return nil, fmt.Errorf("%w (сервер ответил 401)", ErrTokenExpired)
+	}
+	if resp.StatusCode == http.StatusTooManyRequests {
+		return nil, RateLimited{retryAfter(resp.Header.Get("Retry-After"))}
 	}
 	if resp.StatusCode != http.StatusOK {
 		return nil, fmt.Errorf("claude usage: HTTP %d", resp.StatusCode)

@@ -7,6 +7,19 @@ import (
 	"time"
 )
 
+func TestRetryAfter(t *testing.T) {
+	for h, want := range map[string]time.Duration{
+		"120":                           2 * time.Minute,
+		"":                              15 * time.Minute,
+		"0":                             15 * time.Minute,
+		"Wed, 23 Dec 2026 10:00:00 GMT": 15 * time.Minute,
+	} {
+		if got := retryAfter(h); got != want {
+			t.Errorf("retryAfter(%q) = %v, want %v", h, got, want)
+		}
+	}
+}
+
 func TestRefreshCooldown(t *testing.T) {
 	noon := time.Date(2026, 12, 23, 12, 0, 0, 0, time.Local)
 	lastRefresh = noon
