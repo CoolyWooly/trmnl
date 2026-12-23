@@ -65,8 +65,8 @@ struct ScreensView: View {
 
     private var nextCaption: String {
         if bridge.screen == nil { return "Превью: TRMNL ещё не получал картинку от этого Мака" }
-        guard let at = bridge.status?.nextWake, at > Date() else { return "После следующего обновления" }
-        return "После обновления ≈ \(at.formatted(date: .omitted, time: .shortened))"
+        guard let s = bridge.status, s.nextWake > Date() else { return "После следующего обновления" }
+        return "После обновления ≈ \(bridge.nextDraw(s))"
     }
 }
 
@@ -203,7 +203,7 @@ struct DeviceCard: View {
             if s.nextWake.isSet && s.nextWake > Date().addingTimeInterval(-60) {
                 GridRow {
                     Text("Следующее обновление").foregroundStyle(.secondary)
-                    Text("≈ \(s.nextWake.formatted(date: .omitted, time: .shortened))")
+                    Text("≈ \(bridge.nextDraw(s))")
                 }
             }
             if s.pushPending {

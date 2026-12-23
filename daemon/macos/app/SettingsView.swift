@@ -35,13 +35,19 @@ struct SettingsView: View {
 
     private var valid: Bool {
         guard let d = draft else { return false }
-        return 1...180 ~= d.intervalMinutes && 1...1440 ~= d.fullRefreshMinutes
+        return 1...180 ~= d.intervalMinutes && 1...1000 ~= d.fullRefreshFrames
+            && (!d.quiet.enabled || d.quiet.from != d.quiet.to)
     }
 
     /// Text, not `value:format:`: that one updates only on Enter, leaving "Сохранить" disabled while typing.
-    private func minutes(_ value: Binding<Int>) -> Binding<String> {
+    private func number(_ value: Binding<Int>) -> Binding<String> {
         Binding(get: { value.wrappedValue == 0 ? "" : String(value.wrappedValue) },
                 set: { value.wrappedValue = Int($0.filter(\.isNumber)) ?? 0 })
+    }
+
+    private func clock(_ value: Binding<String>) -> Binding<Date> {
+        Binding(get: { clockFormat.date(from: value.wrappedValue) ?? Date() },
+                set: { value.wrappedValue = clockFormat.string(from: $0) })
     }
 
     @ViewBuilder
@@ -50,11 +56,21 @@ struct SettingsView: View {
         VStack(spacing: 0) {
             Form {
                 Section("Обновление") {
-                    TextField("Интервал, мин", text: minutes(binding.intervalMinutes), prompt: Text("1–180"))
+                    TextField("Интервал, мин", text: number(binding.intervalMinutes), prompt: Text("1–180"))
                     Text("От 1 до 180. Чаще — свежее данные, но быстрее садится батарея. По кнопке на TRMNL экран обновляется сразу.")
                         .font(.caption).foregroundStyle(.secondary)
-                    TextField("Полная перерисовка, мин", text: minutes(binding.fullRefreshMinutes), prompt: Text("1–1440"))
-                    Text("От 1 до 1440 (сутки). Экран мигает и убирает остаточные следы; между перерисовками меняются только отдельные пиксели.")
+                    TextField("Полная перерисовка, раз в N кадров", text: number(binding.fullRefreshFrames), prompt: Text("1–1000"))
+                    Text("От 1 (каждый кадр) до 1000. Кадр — это каждая новая картинка на экране. При полной перерисовке экран мигает и убирает остаточные следы; между перерисовками меняются только отдельные пиксели.")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+                Section("Тишина") {
+                    Toggle("Не обновлять экран в заданное время", isOn: binding.quiet.enabled)
+                    Group {
+                        DatePicker("С", selection: clock(binding.quiet.from), displayedComponents: .hourAndMinute)
+                        DatePicker("До", selection: clock(binding.quiet.to), displayedComponents: .hourAndMinute)
+                    }
+                    .disabled(!binding.wrappedValue.quiet.enabled)
+                    Text("Можно через полночь, например с 23:00 до 06:00. Кнопка на TRMNL и «Обновить сейчас» обновляют экран и в это время.")
                         .font(.caption).foregroundStyle(.secondary)
                 }
                 Section("Календарь macOS") {

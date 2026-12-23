@@ -126,7 +126,7 @@ struct MenuContent: View {
         case "connected": return "\(s.deviceName): на связи"
         default:
             if s.nextWake.isSet && s.nextWake > Date() {
-                return "\(s.deviceName): обновление в \(s.nextWake.formatted(date: .omitted, time: .shortened))"
+                return "\(s.deviceName): обновление в \(bridge.nextDraw(s))"
             }
             return "\(s.deviceName): жду пробуждения"
         }

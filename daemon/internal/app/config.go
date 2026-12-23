@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/BurntSushi/toml"
 )
@@ -15,8 +16,15 @@ var defaultConfig []byte
 
 // Config is stored as TOML and sent to the macOS app as JSON.
 type Config struct {
-	IntervalMinutes    int `toml:"interval_minutes" json:"interval_minutes"`
-	FullRefreshMinutes int `toml:"full_refresh_minutes" json:"full_refresh_minutes"`
+	IntervalMinutes   int `toml:"interval_minutes" json:"interval_minutes"`
+	FullRefreshFrames int `toml:"full_refresh_frames" json:"full_refresh_frames"` // every Nth frame is a full refresh
+
+	// Quiet is when the screen is not redrawn, in local "HH:MM"; it may span midnight.
+	Quiet struct {
+		Enabled bool   `toml:"enabled" json:"enabled"`
+		From    string `toml:"from" json:"from"`
+		To      string `toml:"to" json:"to"`
+	} `toml:"quiet" json:"quiet"`
 
 	Calendar struct {
 		Enabled bool     `toml:"enabled" json:"enabled"`
@@ -53,6 +61,7 @@ func LoadConfig(path string) (*Config, error) {
 		}
 	}
 	var c Config
+	c.Quiet.Enabled = true // configs older than [quiet]: 23:00 to 06:00, see Normalize
 	if _, err := toml.DecodeFile(path, &c); err != nil {
 		return nil, err
 	}
@@ -68,15 +77,36 @@ func (c *Config) Normalize() {
 	if c.IntervalMinutes > 180 {
 		c.IntervalMinutes = 180
 	}
-	if c.FullRefreshMinutes <= 0 {
-		c.FullRefreshMinutes = 60
+	if c.FullRefreshFrames <= 0 {
+		c.FullRefreshFrames = 12
 	}
-	if c.FullRefreshMinutes > 1440 {
-		c.FullRefreshMinutes = 1440
+	if c.FullRefreshFrames > 1000 {
+		c.FullRefreshFrames = 1000
 	}
+	c.Quiet.From = clock(c.Quiet.From, "23:00")
+	c.Quiet.To = clock(c.Quiet.To, "06:00")
 	if c.Calendar.Exclude == nil {
 		c.Calendar.Exclude = []string{}
 	}
+}
+
+// clock returns s as zero-padded HH:MM, so times compare as strings, or def if
+// s is not a time.
+func clock(s, def string) string {
+	t, err := time.Parse("15:04", s)
+	if err != nil {
+		return def
+	}
+	return t.Format("15:04")
+}
+
+// QuietAt tells if the screen must not be redrawn at t. Equal From and To mean never.
+func (c *Config) QuietAt(t time.Time) bool {
+	q, now := c.Quiet, t.Format("15:04")
+	if q.From <= q.To {
+		return q.Enabled && q.From <= now && now < q.To
+	}
+	return q.Enabled && (now >= q.From || now < q.To)
 }
 
 // Save writes the config atomically.

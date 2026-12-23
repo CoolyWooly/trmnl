@@ -31,7 +31,7 @@ type Session struct {
 	BatteryPct int       `json:"battery_pct"`
 	RSSI       int       `json:"rssi"`
 	Wake       string    `json:"wake"`
-	Sent       bool      `json:"sent"` // false: picture unchanged or night, only told to sleep
+	Sent       bool      `json:"sent"` // false: picture unchanged or quiet hours, only told to sleep
 	Bytes      int       `json:"bytes"`
 	Millis     int64     `json:"millis"`
 }
@@ -55,7 +55,6 @@ type Status struct {
 	NextWake       time.Time    `json:"next_wake"`
 	ScreenPNG      string       `json:"screen_png"`
 	ScreenAt       time.Time    `json:"screen_at"`
-	FullAt         time.Time    `json:"full_at"` // last full (flashing) refresh
 	PreviewPNG     string       `json:"preview_png"`
 	PreviewAt      time.Time    `json:"preview_at"`
 	PushPending    bool         `json:"push_pending"`
@@ -98,7 +97,6 @@ func (c *Core) loadStatus() {
 	var old Status
 	if json.Unmarshal(b, &old) == nil {
 		c.st.Last, c.st.LastOK, c.st.NextWake, c.st.ScreenAt = old.Last, old.LastOK, old.NextWake, old.ScreenAt
-		c.st.FullAt = old.FullAt
 	}
 }
 
@@ -200,16 +198,10 @@ func steadyBattery(prev, mv int) int {
 	return prev
 }
 
-// fullDue tells if the periodic full refresh is due at this wake. Half an
-// interval of slack picks the nearest wake, whichever side of the mark it is on.
-func fullDue(now, last time.Time, intervalMin, everyMin int) bool {
-	return now.Sub(last) >= time.Duration(everyMin)*time.Minute-time.Duration(intervalMin)*time.Minute/2
-}
-
-// nightWake tells if this wake must leave the screen alone: from 23:00 to 6:00
-// a timer wake (1) does not redraw, a button press or a reset does.
-func nightWake(now time.Time, wake uint8) bool {
-	return wake == 1 && (now.Hour() >= 23 || now.Hour() < 6)
+// fullDue tells if the next frame is the every-th one, a full refresh.
+// sinceFull is how many partial ones the TRMNL drew after the last full one.
+func fullDue(sinceFull uint16, every int) bool {
+	return int(sinceFull)+1 >= every
 }
 
 // ErrScanStalled means the bound TRMNL did not show up when it should have.
@@ -394,23 +386,24 @@ func (c *Core) session(link *blelink.Link, r bluetooth.ScanResult, sess *Session
 	next := time.Now().Add(time.Duration(sleep) * time.Second)
 
 	c.mu.Lock()
-	force, fullAt := c.forceFull, c.st.FullAt
+	force := c.forceFull
 	c.mu.Unlock()
 
-	night := nightWake(time.Now(), st.Wake)
-	if (crc == st.ImageCRC || night) && !force {
+	cfg := c.app.Config()
+	// In the quiet hours a timer wake (1) does not redraw, a button press or a reset does.
+	quiet := st.Wake == 1 && cfg.QuietAt(time.Now())
+	if (crc == st.ImageCRC || quiet) && !force {
 		if err := s.Sleep(sleep); err != nil {
 			return err
 		}
-		log.Printf("not redrawn (night=%t); sleep %ds", night, sleep)
+		log.Printf("not redrawn (quiet=%t); sleep %ds", quiet, sleep)
 		c.update(func(s *Status) { s.NextWake = next })
 		return nil
 	}
 
 	comp := epd.PackBits(bitmap)
-	cfg := c.app.Config()
 	// A button press or "refresh now" gets a clean full refresh too.
-	full := force || st.Wake == 2 || fullDue(time.Now(), fullAt, cfg.IntervalMinutes, cfg.FullRefreshMinutes)
+	full := force || st.Wake == 2 || fullDue(st.SinceFull, cfg.FullRefreshFrames)
 	err = s.SendImage(comp, crc, full, sleep, false)
 	if err != nil {
 		log.Printf("fast transfer failed (%v); retrying with acknowledged writes", err)
@@ -428,11 +421,6 @@ func (c *Core) session(link *blelink.Link, r bluetooth.ScanResult, sess *Session
 	if err := app.SavePNG(c.st.ScreenPNG, bw); err != nil {
 		log.Printf("save screen.png: %v", err)
 	}
-	c.update(func(s *Status) {
-		s.NextWake, s.ScreenAt = next, time.Now()
-		if full {
-			s.FullAt = time.Now().Round(0) // wall clock: the monotonic one stops while the Mac sleeps
-		}
-	})
+	c.update(func(s *Status) { s.NextWake, s.ScreenAt = next, time.Now() })
 	return nil
 }

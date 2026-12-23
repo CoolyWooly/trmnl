@@ -128,6 +128,13 @@ final class Bridge: ObservableObject {
         }
     }
 
+    /// When the screen is due to change: in the quiet hours only a pending push redraws it.
+    func nextDraw(_ s: CoreStatus) -> String {
+        let wake = clockFormat.string(from: s.nextWake)
+        guard let q = config?.quiet, q.contains(wake), !s.pushPending else { return wake }
+        return q.to
+    }
+
     // MARK: commands
 
     private func send(_ obj: [String: Any]) {

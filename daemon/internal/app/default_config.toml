@@ -2,8 +2,14 @@
 
 # How often the screen wakes up (minutes).
 interval_minutes = 5
-# How often the whole screen is redrawn with a flash, which clears ghosting (minutes).
-full_refresh_minutes = 60
+# Every Nth frame redraws the whole screen with a flash, which clears ghosting.
+full_refresh_frames = 12
+
+[quiet]
+# When the screen is not redrawn (local time, may span midnight).
+enabled = true
+from = "23:00"
+to = "06:00"
 
 [calendar]
 enabled = true
