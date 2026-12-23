@@ -115,16 +115,28 @@ func findClaude() string {
 	return ""
 }
 
+var errQuiet = errors.New("с 23:50 до 5:00 токен не обновляем")
+
+// quiet covers the five hours before 04:50, when a cloud task opens the day's
+// 5-hour window. A request in that time would open the window early.
+func quiet(t time.Time) bool {
+	m := t.Hour()*60 + t.Minute()
+	return m >= 23*60+50 || m < 5*60
+}
+
 // refresh has Claude Code refresh its own token: it starts with an expired
 // token, refreshes it and saves the rotated pair to the Keychain. The haiku
-// request costs a sliver of the 5-hour limit.
-func refresh(ctx context.Context) error {
+// request costs a sliver of the 5-hour limit and opens its window.
+func refresh(ctx context.Context, now time.Time) error {
+	if quiet(now) {
+		return errQuiet
+	}
 	refreshMu.Lock()
 	defer refreshMu.Unlock()
-	if time.Since(lastRefresh) < refreshCooldown {
+	if now.Sub(lastRefresh) < refreshCooldown {
 		return errors.New("обновление токена уже пробовали недавно")
 	}
-	lastRefresh = time.Now()
+	lastRefresh = now
 	bin := findClaude()
 	if bin == "" {
 		return errors.New("claude не найден")
@@ -142,7 +154,7 @@ func refresh(ctx context.Context) error {
 func Fetch(ctx context.Context) (*Limits, error) {
 	l, err := fetch(ctx)
 	if errors.Is(err, ErrTokenExpired) {
-		if rerr := refresh(ctx); rerr != nil {
+		if rerr := refresh(ctx, time.Now()); rerr != nil {
 			return nil, fmt.Errorf("%w; %v", err, rerr)
 		}
 		return fetch(ctx)
