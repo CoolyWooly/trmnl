@@ -19,6 +19,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"sync"
 	"time"
 )
@@ -32,6 +33,21 @@ var (
 	ErrNoToken      = errors.New("нет входа в Claude Code")
 	ErrTokenExpired = errors.New("токен Claude Code истёк")
 )
+
+// RateLimited is HTTP 429: ask again only after Wait.
+type RateLimited struct{ Wait time.Duration }
+
+func (e RateLimited) Error() string {
+	return fmt.Sprintf("claude usage: HTTP 429, повтор через %s", e.Wait)
+}
+
+// retryAfter reads a Retry-After header in seconds, 15 minutes if it has none.
+func retryAfter(h string) time.Duration {
+	if s, err := strconv.Atoi(h); err == nil && s > 0 {
+		return time.Duration(s) * time.Second
+	}
+	return 15 * time.Minute
+}
 
 type Window struct {
 	Percent  float64   // 0-100
@@ -115,16 +131,28 @@ func findClaude() string {
 	return ""
 }
 
+var errQuiet = errors.New("с 23:50 до 5:00 токен не обновляем")
+
+// quiet covers the five hours before 04:50, when a cloud task opens the day's
+// 5-hour window. A request in that time would open the window early.
+func quiet(t time.Time) bool {
+	m := t.Hour()*60 + t.Minute()
+	return m >= 23*60+50 || m < 5*60
+}
+
 // refresh has Claude Code refresh its own token: it starts with an expired
 // token, refreshes it and saves the rotated pair to the Keychain. The haiku
-// request costs a sliver of the 5-hour limit.
-func refresh(ctx context.Context) error {
+// request costs a sliver of the 5-hour limit and opens its window.
+func refresh(ctx context.Context, now time.Time) error {
+	if quiet(now) {
+		return errQuiet
+	}
 	refreshMu.Lock()
 	defer refreshMu.Unlock()
-	if time.Since(lastRefresh) < refreshCooldown {
+	if now.Sub(lastRefresh) < refreshCooldown {
 		return errors.New("обновление токена уже пробовали недавно")
 	}
-	lastRefresh = time.Now()
+	lastRefresh = now
 	bin := findClaude()
 	if bin == "" {
 		return errors.New("claude не найден")
@@ -142,7 +170,7 @@ func refresh(ctx context.Context) error {
 func Fetch(ctx context.Context) (*Limits, error) {
 	l, err := fetch(ctx)
 	if errors.Is(err, ErrTokenExpired) {
-		if rerr := refresh(ctx); rerr != nil {
+		if rerr := refresh(ctx, time.Now()); rerr != nil {
 			return nil, fmt.Errorf("%w; %v", err, rerr)
 		}
 		return fetch(ctx)
@@ -174,6 +202,9 @@ func fetch(ctx context.Context) (*Limits, error) {
 	defer resp.Body.Close()
 	if resp.StatusCode == http.StatusUnauthorized {
 		return nil, fmt.Errorf("%w (сервер ответил 401)", ErrTokenExpired)
+	}
+	if resp.StatusCode == http.StatusTooManyRequests {
+		return nil, RateLimited{retryAfter(resp.Header.Get("Retry-After"))}
 	}
 	if resp.StatusCode != http.StatusOK {
 		return nil, fmt.Errorf("claude usage: HTTP %d", resp.StatusCode)

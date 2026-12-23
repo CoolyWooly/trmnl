@@ -86,8 +86,8 @@ func (a *App) Config() Config {
 	return *a.cfg
 }
 
-// SetConfig swaps the config and makes every source refetch, except the
-// picture: it does not depend on the config.
+// SetConfig swaps the config and makes the calendar and the spend refetch: the
+// picture and the limits do not depend on the config.
 func (a *App) SetConfig(c *Config) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
@@ -95,7 +95,8 @@ func (a *App) SetConfig(c *Config) {
 	a.invalidateLocked()
 }
 
-// Invalidate makes the next Refresh refetch everything.
+// Invalidate makes the next Refresh refetch everything but the limits: Claude
+// answers 429 when asked too often, and this runs on every "Обновить сейчас".
 func (a *App) Invalidate() {
 	a.mu.Lock()
 	defer a.mu.Unlock()
@@ -104,7 +105,7 @@ func (a *App) Invalidate() {
 }
 
 func (a *App) invalidateLocked() {
-	a.calAt, a.claudeAt, a.limitsAt = time.Time{}, time.Time{}, time.Time{}
+	a.calAt, a.claudeAt = time.Time{}, time.Time{}
 }
 
 // Refresh re-fetches whatever is stale. Failures keep the last good data.
@@ -117,7 +118,7 @@ func (a *App) Refresh(ctx context.Context) {
 	needPic := now.Sub(a.picAt) > pictureTTL
 	needCal := cfg.Calendar.Enabled && now.Sub(a.calAt) > dataTTL
 	needClaude := cfg.Claude.Enabled && now.Sub(a.claudeAt) > dataTTL
-	needLimits := cfg.Claude.Limits && now.Sub(a.limitsAt) > dataTTL
+	needLimits := cfg.Claude.Limits && now.Sub(a.limitsAt) > maxDataTTL // not every minute: 429
 	a.mu.Unlock()
 
 	var wg sync.WaitGroup
@@ -191,7 +192,11 @@ func (a *App) Refresh(ctx context.Context) {
 			a.limitsAt = now
 			if err != nil {
 				log.Printf("claude limits: %v", err)
+				var rl climits.RateLimited
 				switch {
+				case errors.As(err, &rl):
+					a.limitsAt = now.Add(rl.Wait - maxDataTTL) // due again after Wait, at the next minute tick
+					a.limitsErr = "запросы ограничены до " + now.Add(rl.Wait+time.Minute).Format("15:04")
 				case errors.Is(err, climits.ErrTokenExpired):
 					a.limitsErr = "токен истёк: запустите claude"
 				case errors.Is(err, climits.ErrNoToken):

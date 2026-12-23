@@ -31,7 +31,7 @@ type Session struct {
 	BatteryPct int       `json:"battery_pct"`
 	RSSI       int       `json:"rssi"`
 	Wake       string    `json:"wake"`
-	Sent       bool      `json:"sent"` // false: picture unchanged, only told to sleep
+	Sent       bool      `json:"sent"` // false: picture unchanged or night, only told to sleep
 	Bytes      int       `json:"bytes"`
 	Millis     int64     `json:"millis"`
 }
@@ -204,6 +204,12 @@ func steadyBattery(prev, mv int) int {
 // interval of slack picks the nearest wake, whichever side of the mark it is on.
 func fullDue(now, last time.Time, intervalMin, everyMin int) bool {
 	return now.Sub(last) >= time.Duration(everyMin)*time.Minute-time.Duration(intervalMin)*time.Minute/2
+}
+
+// nightWake tells if this wake must leave the screen alone: from 23:00 to 6:00
+// a timer wake (1) does not redraw, a button press or a reset does.
+func nightWake(now time.Time, wake uint8) bool {
+	return wake == 1 && (now.Hour() >= 23 || now.Hour() < 6)
 }
 
 // ErrScanStalled means the bound TRMNL did not show up when it should have.
@@ -391,11 +397,12 @@ func (c *Core) session(link *blelink.Link, r bluetooth.ScanResult, sess *Session
 	force, fullAt := c.forceFull, c.st.FullAt
 	c.mu.Unlock()
 
-	if crc == st.ImageCRC && !force {
+	night := nightWake(time.Now(), st.Wake)
+	if (crc == st.ImageCRC || night) && !force {
 		if err := s.Sleep(sleep); err != nil {
 			return err
 		}
-		log.Printf("unchanged; sleep %ds", sleep)
+		log.Printf("not redrawn (night=%t); sleep %ds", night, sleep)
 		c.update(func(s *Status) { s.NextWake = next })
 		return nil
 	}

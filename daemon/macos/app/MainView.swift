@@ -53,6 +53,8 @@ struct ScreensView: View {
             }
             ScreenPreview(image: bridge.preview, caption: nextCaption) { opened = next }
         }
+        // Height from the width only: otherwise a taller card shrinks the previews for good.
+        .fixedSize(horizontal: false, vertical: true)
         .quickLookPreview($opened, in: [now, next].compactMap { $0 })
     }
 
