@@ -29,7 +29,6 @@
 #define ADV_WINDOW_TIMER_MS 12000 // how long to wait for the Mac after a timer wake
 #define ADV_WINDOW_LONG_MS  30000 // after a button press or reset
 #define SESSION_TIMEOUT_MS  30000 // max time connected
-#define FULL_REFRESH_EVERY  12    // partial refreshes between full (anti-ghosting) refreshes
 #define DEV_CYCLE_SEC       20    // DEV_NO_DEEP_SLEEP: pause between cycles
 
 // The panel controller loses its RAM in deep sleep, but a partial (non-flashing)
@@ -377,7 +376,7 @@ void setup() {
   }
 
   if (g_have_image) {
-    bool full = g_force_full || rtc.since_full >= FULL_REFRESH_EVERY || !load_prev();
+    bool full = g_force_full || !load_prev();
     draw_image(!full);
     save_prev();
     rtc.image_crc = g_expected_crc;

@@ -15,7 +15,8 @@ var defaultConfig []byte
 
 // Config is stored as TOML and sent to the macOS app as JSON.
 type Config struct {
-	IntervalMinutes int `toml:"interval_minutes" json:"interval_minutes"`
+	IntervalMinutes    int `toml:"interval_minutes" json:"interval_minutes"`
+	FullRefreshMinutes int `toml:"full_refresh_minutes" json:"full_refresh_minutes"`
 
 	Calendar struct {
 		Enabled bool     `toml:"enabled" json:"enabled"`
@@ -55,16 +56,23 @@ func LoadConfig(path string) (*Config, error) {
 	if _, err := toml.DecodeFile(path, &c); err != nil {
 		return nil, err
 	}
-	c.normalize()
+	c.Normalize()
 	return &c, nil
 }
 
-func (c *Config) normalize() {
+// Normalize replaces missing and out-of-range values.
+func (c *Config) Normalize() {
 	if c.IntervalMinutes <= 0 {
 		c.IntervalMinutes = 5
 	}
 	if c.IntervalMinutes > 180 {
 		c.IntervalMinutes = 180
+	}
+	if c.FullRefreshMinutes <= 0 {
+		c.FullRefreshMinutes = 60
+	}
+	if c.FullRefreshMinutes > 1440 {
+		c.FullRefreshMinutes = 1440
 	}
 	if c.Calendar.Exclude == nil {
 		c.Calendar.Exclude = []string{}

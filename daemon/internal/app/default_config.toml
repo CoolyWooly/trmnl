@@ -2,6 +2,8 @@
 
 # How often the screen wakes up (minutes).
 interval_minutes = 5
+# How often the whole screen is redrawn with a flash, which clears ghosting (minutes).
+full_refresh_minutes = 60
 
 [calendar]
 enabled = true

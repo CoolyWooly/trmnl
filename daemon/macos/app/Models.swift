@@ -55,6 +55,7 @@ struct BridgeConfig: Codable, Equatable {
         var name: String
     }
     var intervalMinutes: Int
+    var fullRefreshMinutes: Int
     var calendar: Calendar
     var claude: Claude
     var device: Device

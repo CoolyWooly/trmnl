@@ -33,16 +33,28 @@ struct SettingsView: View {
         return d
     }
 
+    private var valid: Bool {
+        guard let d = draft else { return false }
+        return 1...180 ~= d.intervalMinutes && 1...1440 ~= d.fullRefreshMinutes
+    }
+
+    /// Text, not `value:format:`: that one updates only on Enter, leaving "Сохранить" disabled while typing.
+    private func minutes(_ value: Binding<Int>) -> Binding<String> {
+        Binding(get: { value.wrappedValue == 0 ? "" : String(value.wrappedValue) },
+                set: { value.wrappedValue = Int($0.filter(\.isNumber)) ?? 0 })
+    }
+
     @ViewBuilder
     private func form(_ cfg: BridgeConfig) -> some View {
         let binding = Binding(get: { draft ?? cfg }, set: { draft = $0 })
         VStack(spacing: 0) {
             Form {
                 Section("Обновление") {
-                    Picker("Интервал", selection: binding.intervalMinutes) {
-                        ForEach([5, 10, 15, 30, 60], id: \.self) { Text("\($0) мин").tag($0) }
-                    }
-                    Text("Чаще — свежее данные, но быстрее садится батарея. По кнопке на TRMNL экран обновляется сразу.")
+                    TextField("Интервал, мин", text: minutes(binding.intervalMinutes), prompt: Text("1–180"))
+                    Text("От 1 до 180. Чаще — свежее данные, но быстрее садится батарея. По кнопке на TRMNL экран обновляется сразу.")
+                        .font(.caption).foregroundStyle(.secondary)
+                    TextField("Полная перерисовка, мин", text: minutes(binding.fullRefreshMinutes), prompt: Text("1–1440"))
+                    Text("От 1 до 1440 (сутки). Экран мигает и убирает остаточные следы; между перерисовками меняются только отдельные пиксели.")
                         .font(.caption).foregroundStyle(.secondary)
                 }
                 Section("Календарь macOS") {
@@ -82,7 +94,7 @@ struct SettingsView: View {
                     if let e = edited { bridge.save(e); draft = e }
                 }
                 .keyboardShortcut(.defaultAction)
-                .disabled(edited == bridge.config)
+                .disabled(!valid || edited == bridge.config)
             }
             .padding([.horizontal, .bottom], 20)
             .padding(.top, 6)

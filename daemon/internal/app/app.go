@@ -21,10 +21,8 @@ import (
 )
 
 const (
-	pictureTTL  = time.Hour
-	calendarTTL = 4 * time.Minute
-	claudeTTL   = 4 * time.Minute
-	limitsTTL   = 4 * time.Minute
+	pictureTTL = time.Hour
+	maxDataTTL = 4 * time.Minute // calendar, Claude spend and limits
 )
 
 // Source is the state of one data source, shown in the macOS app.
@@ -114,10 +112,12 @@ func (a *App) Refresh(ctx context.Context) {
 	now := time.Now()
 	a.mu.Lock()
 	cfg := *a.cfg
+	// A minute less than the interval, so every wake gets new data.
+	dataTTL := min(maxDataTTL, time.Duration(cfg.IntervalMinutes-1)*time.Minute)
 	needPic := now.Sub(a.picAt) > pictureTTL
-	needCal := cfg.Calendar.Enabled && now.Sub(a.calAt) > calendarTTL
-	needClaude := cfg.Claude.Enabled && now.Sub(a.claudeAt) > claudeTTL
-	needLimits := cfg.Claude.Limits && now.Sub(a.limitsAt) > limitsTTL
+	needCal := cfg.Calendar.Enabled && now.Sub(a.calAt) > dataTTL
+	needClaude := cfg.Claude.Enabled && now.Sub(a.claudeAt) > dataTTL
+	needLimits := cfg.Claude.Limits && now.Sub(a.limitsAt) > dataTTL
 	a.mu.Unlock()
 
 	var wg sync.WaitGroup

@@ -87,7 +87,7 @@ func (w *apiWindow) toWindow() *Window {
 }
 
 // refreshCooldown keeps a failing refresh (logged out, no claude) from
-// spawning claude on every 4-minute fetch.
+// spawning claude on every fetch.
 const refreshCooldown = 30 * time.Minute
 
 var (
