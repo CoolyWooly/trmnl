@@ -272,9 +272,19 @@ func (c *Core) waitDevice(ctx context.Context, link *blelink.Link) (bluetooth.Sc
 	return r, err
 }
 
+// lastBatteryMV is the voltage shown last, 0 if unknown. It survives restarts.
+func (c *Core) lastBatteryMV() int {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.st.LastOK == nil {
+		return 0
+	}
+	return c.st.LastOK.BatteryMV
+}
+
 func (c *Core) refreshAndPreview(ctx context.Context) {
 	c.app.Refresh(ctx)
-	if _, bw, err := c.app.Frame(0); err == nil {
+	if _, bw, err := c.app.Frame(c.lastBatteryMV()); err == nil {
 		if err := app.SavePNG(c.st.PreviewPNG, bw); err == nil {
 			c.update(func(s *Status) { s.PreviewAt = time.Now() })
 			return
@@ -364,13 +374,7 @@ func (c *Core) session(link *blelink.Link, r bluetooth.ScanResult, sess *Session
 	if err != nil {
 		return err
 	}
-	c.mu.Lock()
-	prevMV := 0
-	if c.st.LastOK != nil {
-		prevMV = c.st.LastOK.BatteryMV
-	}
-	c.mu.Unlock()
-	sess.BatteryMV, sess.Wake = steadyBattery(prevMV, int(st.BatteryMV)), st.WakeName()
+	sess.BatteryMV, sess.Wake = steadyBattery(c.lastBatteryMV(), int(st.BatteryMV)), st.WakeName()
 	sess.BatteryPct = render.BatteryPercent(sess.BatteryMV)
 	log.Printf("device: wake=%s battery=%dmV screen_crc=%08x since_full=%d missed=%d fw=%d (rssi %d)",
 		st.WakeName(), st.BatteryMV, st.ImageCRC, st.SinceFull, st.Missed, st.FW, r.RSSI)

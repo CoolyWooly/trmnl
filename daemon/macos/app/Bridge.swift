@@ -8,8 +8,8 @@ final class Bridge: ObservableObject {
 
     @Published private(set) var status: CoreStatus?
     @Published private(set) var config: BridgeConfig?
-    @Published private(set) var screen: NSImage?
-    @Published private(set) var screenIsPreview = false
+    @Published private(set) var screen: NSImage?  // on the TRMNL now; nil: it got nothing from this Mac yet
+    @Published private(set) var preview: NSImage? // what the next update sends
     @Published private(set) var coreError: String?
     @Published private(set) var coreRunning = false
 
@@ -122,10 +122,9 @@ final class Bridge: ObservableObject {
     private func loadScreen(_ s: CoreStatus) {
         if s.screenAt.isSet, let img = NSImage(contentsOfFile: s.screenPng) {
             screen = img
-            screenIsPreview = false
-        } else if let img = NSImage(contentsOfFile: s.previewPng) {
-            screen = img
-            screenIsPreview = true
+        }
+        if let img = NSImage(contentsOfFile: s.previewPng) {
+            preview = img
         }
     }
 
