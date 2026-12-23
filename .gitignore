@@ -4,3 +4,4 @@ backup/*.bin
 firmware/.pio/
 daemon/build/
 .DS_Store
+.10x/
