@@ -38,3 +38,28 @@ func TestSteadyBattery(t *testing.T) {
 		}
 	}
 }
+
+func TestFullDue(t *testing.T) {
+	last := time.Date(2026, 12, 23, 12, 0, 5, 0, time.Local)
+	cases := []struct {
+		name            string
+		after           time.Duration
+		interval, every int
+		want            bool
+	}{
+		{"on time", 60 * time.Minute, 5, 60, true},
+		{"wake a few seconds early", 60*time.Minute - 4*time.Second, 5, 60, true},
+		{"one wake before", 55 * time.Minute, 5, 60, false},
+		{"1-minute wakes: one before", 59 * time.Minute, 1, 60, false},
+		{"every wake", time.Minute, 1, 1, true},
+		{"shorter than the interval", 30 * time.Minute, 30, 10, true},
+	}
+	for _, c := range cases {
+		if got := fullDue(last.Add(c.after), last, c.interval, c.every); got != c.want {
+			t.Errorf("%s: got %v, want %v", c.name, got, c.want)
+		}
+	}
+	if !fullDue(last, time.Time{}, 5, 1440) {
+		t.Error("never refreshed: want due")
+	}
+}

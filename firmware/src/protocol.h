@@ -10,7 +10,7 @@
 #define TRMNL_CTRL_UUID     "7e1a0004-5c2b-4c6e-9a51-7f1b0e2d3c40" // write + notify
 
 #define PROTO_VERSION 1
-#define FW_VERSION    2
+#define FW_VERSION    3
 
 #define IMG_W     800
 #define IMG_H     480
@@ -36,7 +36,7 @@ enum Cmd : uint8_t {
   CMD_SLEEP  = 0x03,
 };
 
-#define FLAG_FULL_REFRESH 0x01
+#define FLAG_FULL_REFRESH 0x01 // the Mac decides when to clear ghosting; else partial if possible
 
 // CTRL notification (device -> Mac): [cmd][result][u32 detail]
 enum Result : uint8_t {

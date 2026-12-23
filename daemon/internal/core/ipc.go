@@ -76,7 +76,8 @@ func (c *Core) ServeCommands(ctx context.Context, r io.Reader, quit func()) {
 			cfg := c.app.Config() // fields the app does not send stay as they are
 			cfg.Calendar.Exclude = nil
 			if err = json.Unmarshal(cmd.Config, &cfg); err == nil {
-				err = c.SetConfig(normalized(&cfg))
+				cfg.Normalize()
+				err = c.SetConfig(&cfg)
 			}
 		case "status":
 			c.publishConfig()
@@ -90,17 +91,4 @@ func (c *Core) ServeCommands(ctx context.Context, r io.Reader, quit func()) {
 		}
 	}
 	quit()
-}
-
-func normalized(c *app.Config) *app.Config {
-	if c.IntervalMinutes < 1 {
-		c.IntervalMinutes = 5
-	}
-	if c.IntervalMinutes > 180 {
-		c.IntervalMinutes = 180
-	}
-	if c.Calendar.Exclude == nil {
-		c.Calendar.Exclude = []string{}
-	}
-	return c
 }

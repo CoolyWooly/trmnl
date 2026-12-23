@@ -16,17 +16,13 @@ import (
 	"trmnl/internal/ccost"
 	"trmnl/internal/climits"
 	"trmnl/internal/epd"
-	"trmnl/internal/jira"
+	"trmnl/internal/picture"
 	"trmnl/internal/render"
-	"trmnl/internal/weather"
 )
 
 const (
-	weatherTTL  = 15 * time.Minute
-	calendarTTL = 4 * time.Minute
-	claudeTTL   = 4 * time.Minute
-	limitsTTL   = 4 * time.Minute
-	jiraTTL     = 4 * time.Minute
+	pictureTTL = time.Hour
+	maxDataTTL = 4 * time.Minute // calendar, Claude spend and limits
 )
 
 // Source is the state of one data source, shown in the macOS app.
@@ -43,10 +39,10 @@ type App struct {
 
 	mu         sync.Mutex
 	cfg        *Config
-	wx         *weather.Forecast
-	wxErr      string
-	wxAt       time.Time
-	wxOK       time.Time
+	pic        image.Image // black and white, render.PictureW × PictureH
+	picErr     string
+	picAt      time.Time
+	picOK      time.Time
 	events     []calendar.Event
 	calErr     string
 	calAt      time.Time
@@ -56,14 +52,33 @@ type App struct {
 	limits     *climits.Limits
 	limitsErr  string
 	limitsAt   time.Time
-	issues     []jira.Issue
-	jiraErr    string
-	jiraAt     time.Time
-	jiraOK     time.Time
 	lastBattMV int
 }
 
-func New(cfg *Config) *App { return &App{cfg: cfg, loc: time.Local} }
+func New(cfg *Config) *App {
+	a := &App{cfg: cfg, loc: time.Local}
+	a.loadPicture()
+	return a
+}
+
+func picturePath() string { return filepath.Join(StateDir(), "picture.png") }
+
+// loadPicture restores the last picture, so a restart neither changes it nor
+// leaves the screen empty while offline.
+func (a *App) loadPicture() {
+	f, err := os.Open(picturePath())
+	if err != nil {
+		return
+	}
+	defer f.Close()
+	st, err := f.Stat()
+	if err != nil {
+		return
+	}
+	if img, err := png.Decode(f); err == nil {
+		a.pic, a.picAt, a.picOK = img, st.ModTime(), st.ModTime()
+	}
+}
 
 func (a *App) Config() Config {
 	a.mu.Lock()
@@ -71,13 +86,11 @@ func (a *App) Config() Config {
 	return *a.cfg
 }
 
-// SetConfig swaps the config and makes every source refetch.
+// SetConfig swaps the config and makes every source refetch, except the
+// picture: it does not depend on the config.
 func (a *App) SetConfig(c *Config) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	if c.Weather.Latitude != a.cfg.Weather.Latitude || c.Weather.Longitude != a.cfg.Weather.Longitude {
-		a.wx = nil
-	}
 	a.cfg = c
 	a.invalidateLocked()
 }
@@ -87,10 +100,11 @@ func (a *App) Invalidate() {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	a.invalidateLocked()
+	a.picAt = time.Time{}
 }
 
 func (a *App) invalidateLocked() {
-	a.wxAt, a.calAt, a.claudeAt, a.limitsAt, a.jiraAt = time.Time{}, time.Time{}, time.Time{}, time.Time{}, time.Time{}
+	a.calAt, a.claudeAt, a.limitsAt = time.Time{}, time.Time{}, time.Time{}
 }
 
 // Refresh re-fetches whatever is stale. Failures keep the last good data.
@@ -98,28 +112,32 @@ func (a *App) Refresh(ctx context.Context) {
 	now := time.Now()
 	a.mu.Lock()
 	cfg := *a.cfg
-	needWx := now.Sub(a.wxAt) > weatherTTL
-	needCal := cfg.Calendar.Enabled && now.Sub(a.calAt) > calendarTTL
-	needClaude := cfg.Claude.Enabled && now.Sub(a.claudeAt) > claudeTTL
-	needLimits := cfg.Claude.Limits && now.Sub(a.limitsAt) > limitsTTL
-	needJira := cfg.Jira.Enabled && now.Sub(a.jiraAt) > jiraTTL
+	// A minute less than the interval, so every wake gets new data.
+	dataTTL := min(maxDataTTL, time.Duration(cfg.IntervalMinutes-1)*time.Minute)
+	needPic := now.Sub(a.picAt) > pictureTTL
+	needCal := cfg.Calendar.Enabled && now.Sub(a.calAt) > dataTTL
+	needClaude := cfg.Claude.Enabled && now.Sub(a.claudeAt) > dataTTL
+	needLimits := cfg.Claude.Limits && now.Sub(a.limitsAt) > dataTTL
 	a.mu.Unlock()
 
 	var wg sync.WaitGroup
-	if needWx {
+	if needPic {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			f, err := weather.Fetch(ctx, cfg.Weather.Latitude, cfg.Weather.Longitude, a.loc)
+			img, err := picture.Fetch(ctx, render.PictureW, render.PictureH)
 			a.mu.Lock()
 			defer a.mu.Unlock()
 			if err != nil {
-				log.Printf("weather: %v", err)
-				a.wxErr = "нет связи с Open-Meteo"
-				a.wxAt = now.Add(-weatherTTL + time.Minute) // retry in a minute
+				log.Printf("picture: %v", err)
+				a.picErr = "нет связи с Wallhaven"
+				a.picAt = now.Add(-pictureTTL + time.Minute) // retry in a minute
 				return
 			}
-			a.wx, a.wxErr, a.wxAt, a.wxOK = f, "", now, now
+			a.pic, a.picErr, a.picAt, a.picOK = img, "", now, now
+			if err := SavePNG(picturePath(), img); err != nil {
+				log.Printf("save picture: %v", err)
+			}
 		}()
 	}
 	if needCal {
@@ -186,26 +204,6 @@ func (a *App) Refresh(ctx context.Context) {
 			a.limits, a.limitsErr = l, ""
 		}()
 	}
-	if needJira {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			is, err := jira.Fetch(ctx, cfg.Jira.URL, cfg.Jira.Email, cfg.Jira.JQL)
-			a.mu.Lock()
-			defer a.mu.Unlock()
-			a.jiraAt = now
-			if err != nil {
-				log.Printf("jira: %v", err)
-				if errors.Is(err, jira.ErrNoToken) || errors.Is(err, jira.ErrAuth) {
-					a.jiraErr = err.Error()
-				} else {
-					a.jiraErr = "Jira недоступна"
-				}
-				return
-			}
-			a.issues, a.jiraErr, a.jiraOK = is, "", now
-		}()
-	}
 	wg.Wait()
 }
 
@@ -214,7 +212,7 @@ func (a *App) Sources() []Source {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	src := []Source{
-		{Name: "Погода", Enabled: true, OK: a.wx != nil && a.wxErr == "", Error: a.wxErr, At: a.wxOK},
+		{Name: "Картинка", Enabled: true, OK: a.pic != nil && a.picErr == "", Error: a.picErr, At: a.picOK},
 		{Name: "Календарь", Enabled: a.cfg.Calendar.Enabled, OK: a.calErr == "" && !a.calOK.IsZero(), Error: a.calErr, At: a.calOK},
 	}
 	cost := Source{Name: "Расходы Claude Code", Enabled: a.cfg.Claude.Enabled}
@@ -225,8 +223,7 @@ func (a *App) Sources() []Source {
 	if a.limits != nil {
 		lim.OK, lim.At = a.limitsErr == "", a.limits.Fetched
 	}
-	jr := Source{Name: "Jira", Enabled: a.cfg.Jira.Enabled, OK: a.jiraErr == "" && !a.jiraOK.IsZero(), Error: a.jiraErr, At: a.jiraOK}
-	return append(src, cost, lim, jr)
+	return append(src, cost, lim)
 }
 
 // Frame renders the dashboard and returns the panel bitmap plus the 1-bit image.
@@ -237,9 +234,8 @@ func (a *App) Frame(batteryMV int) ([]byte, *image.Gray, error) {
 	}
 	d := render.Data{
 		Now:             time.Now(),
-		City:            a.cfg.Weather.City,
-		Weather:         a.wx,
-		WeatherErr:      a.wxErr,
+		Picture:         a.pic,
+		PictureErr:      a.picErr,
 		CalendarEnabled: a.cfg.Calendar.Enabled,
 		Events:          a.events,
 		CalendarErr:     a.calErr,
@@ -248,9 +244,6 @@ func (a *App) Frame(batteryMV int) ([]byte, *image.Gray, error) {
 		LimitsEnabled:   a.cfg.Claude.Limits,
 		Limits:          a.limits,
 		LimitsErr:       a.limitsErr,
-		JiraEnabled:     a.cfg.Jira.Enabled,
-		Jira:            a.issues,
-		JiraErr:         a.jiraErr,
 		BatteryMV:       a.lastBattMV,
 	}
 	a.mu.Unlock()

@@ -33,20 +33,29 @@ struct SettingsView: View {
         return d
     }
 
+    private var valid: Bool {
+        guard let d = draft else { return false }
+        return 1...180 ~= d.intervalMinutes && 1...1440 ~= d.fullRefreshMinutes
+    }
+
+    /// Text, not `value:format:`: that one updates only on Enter, leaving "Сохранить" disabled while typing.
+    private func minutes(_ value: Binding<Int>) -> Binding<String> {
+        Binding(get: { value.wrappedValue == 0 ? "" : String(value.wrappedValue) },
+                set: { value.wrappedValue = Int($0.filter(\.isNumber)) ?? 0 })
+    }
+
     @ViewBuilder
     private func form(_ cfg: BridgeConfig) -> some View {
         let binding = Binding(get: { draft ?? cfg }, set: { draft = $0 })
         VStack(spacing: 0) {
             Form {
                 Section("Обновление") {
-                    Picker("Интервал", selection: binding.intervalMinutes) {
-                        ForEach([5, 10, 15, 30, 60], id: \.self) { Text("\($0) мин").tag($0) }
-                    }
-                    Text("Чаще — свежее данные, но быстрее садится батарея. По кнопке на TRMNL экран обновляется сразу.")
+                    TextField("Интервал, мин", text: minutes(binding.intervalMinutes), prompt: Text("1–180"))
+                    Text("От 1 до 180. Чаще — свежее данные, но быстрее садится батарея. По кнопке на TRMNL экран обновляется сразу.")
                         .font(.caption).foregroundStyle(.secondary)
-                }
-                Section("Погода") {
-                    CitySearch(weather: binding.weather)
+                    TextField("Полная перерисовка, мин", text: minutes(binding.fullRefreshMinutes), prompt: Text("1–1440"))
+                    Text("От 1 до 1440 (сутки). Экран мигает и убирает остаточные следы; между перерисовками меняются только отдельные пиксели.")
+                        .font(.caption).foregroundStyle(.secondary)
                 }
                 Section("Календарь macOS") {
                     Toggle("Отмечать дни с событиями и показывать ближайшее", isOn: binding.calendar.enabled)
@@ -85,83 +94,10 @@ struct SettingsView: View {
                     if let e = edited { bridge.save(e); draft = e }
                 }
                 .keyboardShortcut(.defaultAction)
-                .disabled(edited == bridge.config)
+                .disabled(!valid || edited == bridge.config)
             }
             .padding([.horizontal, .bottom], 20)
             .padding(.top, 6)
-        }
-    }
-}
-
-/// City search through the Open-Meteo geocoding API.
-struct CitySearch: View {
-    @Binding var weather: BridgeConfig.Weather
-    @State private var query = ""
-    @State private var results: [Place] = []
-    @State private var searching = false
-    @State private var error: String?
-
-    struct Place: Decodable, Identifiable, Hashable {
-        var id: Int
-        var name: String
-        var latitude: Double
-        var longitude: Double
-        var country: String?
-        var admin1: String?
-        var label: String { [name, admin1, country].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: ", ") }
-    }
-
-    var body: some View {
-        LabeledContent("Город") {
-            Text("\(weather.city) · \(String(format: "%.2f, %.2f", weather.latitude, weather.longitude))")
-                .foregroundStyle(.secondary)
-        }
-        HStack {
-            TextField("Найти город", text: $query)
-                .onSubmit(search)
-            Button(action: search) {
-                if searching { ProgressView().controlSize(.small) } else { Text("Найти") }
-            }
-            .disabled(query.trimmingCharacters(in: .whitespaces).isEmpty || searching)
-        }
-        if let error {
-            Text(error).font(.caption).foregroundStyle(.red)
-        }
-        ForEach(results) { p in
-            Button {
-                weather = .init(city: p.name, latitude: p.latitude, longitude: p.longitude)
-                results = []
-                query = ""
-            } label: {
-                HStack {
-                    Text(p.label)
-                    Spacer()
-                    Image(systemName: "checkmark").opacity(p.name == weather.city ? 1 : 0)
-                }
-                .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-        }
-    }
-
-    private func search() {
-        let q = query.trimmingCharacters(in: .whitespaces)
-        guard !q.isEmpty else { return }
-        var c = URLComponents(string: "https://geocoding-api.open-meteo.com/v1/search")!
-        c.queryItems = [.init(name: "name", value: q), .init(name: "count", value: "6"),
-                        .init(name: "language", value: "ru"), .init(name: "format", value: "json")]
-        searching = true
-        error = nil
-        Task {
-            defer { searching = false }
-            do {
-                let (data, _) = try await URLSession.shared.data(from: c.url!)
-                struct Resp: Decodable { var results: [Place]? }
-                results = try JSONDecoder().decode(Resp.self, from: data).results ?? []
-                if results.isEmpty { error = "Ничего не нашлось" }
-            } catch {
-                self.error = "Поиск недоступен: \(error.localizedDescription)"
-            }
         }
     }
 }

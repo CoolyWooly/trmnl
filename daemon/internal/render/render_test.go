@@ -1,6 +1,8 @@
 package render
 
 import (
+	"image"
+	"image/color"
 	"image/png"
 	"math"
 	"os"
@@ -11,22 +13,14 @@ import (
 	"trmnl/internal/ccost"
 	"trmnl/internal/climits"
 	"trmnl/internal/epd"
-	"trmnl/internal/jira"
-	"trmnl/internal/weather"
 )
 
-// TestRenderSample renders fixed data in both footer modes and with Jira.
-// Set RENDER_OUT=/path/prefix to write prefix-limits.png, prefix-cost.png and prefix-jira.png.
+// TestRenderSample renders fixed data in both footer modes and without a picture.
+// Set RENDER_OUT=/path/prefix to write prefix-limits.png, prefix-cost.png and prefix-nopic.png.
 func TestRenderSample(t *testing.T) {
 	loc := time.FixedZone("ALMT", 5*3600)
 	now := time.Date(2026, 11, 30, 14, 20, 0, 0, loc)
 	at := func(day, h, m int) time.Time { return time.Date(2026, 11, day, h, m, 0, 0, loc) }
-
-	wx := &weather.Forecast{Current: weather.Current{Temp: -12.4, FeelsLike: -18.2, Humidity: 81, Wind: 4.6, Code: 71, IsDay: true}}
-	codes := []int{71, 3, 2, 0, 61, 95}
-	for i := 0; i < 6; i++ {
-		wx.Daily = append(wx.Daily, weather.Day{Date: at(30+i, 0, 0), Max: float64(-9 + i*2), Min: float64(-16 + i), Code: codes[i]})
-	}
 
 	cc := &ccost.Summary{Today: 4.12, Week: 31.5, Month: 120.3}
 	lim := &climits.Limits{
@@ -41,33 +35,38 @@ func TestRenderSample(t *testing.T) {
 		{Title: "Звонок с банком по поводу ипотеки и рефинансирования", Start: at(30, 16, 30), End: at(30, 17, 0)},
 	}
 
-	issues := []jira.Issue{
-		{Key: "LP-142", Summary: "Возврат платежа по ссылке при частичной отмене заказа", InProgress: true},
-		{Key: "CS-87", Summary: "Кросс-селл: рекомендации в корзине", InProgress: true},
-		{Key: "LP-150", Summary: "Логи вебхуков банка"},
-		{Key: "AIG-9", Summary: "Лимиты на ключ в ai-gateway"},
-		{Key: "CS-91", Summary: "Убрать старый эндпоинт популярности"},
-		{Key: "PUSH-1203", Summary: "Ретраи для APNs при 429"},
-		{Key: "LP-151", Summary: "README для сервиса"},
-		{Key: "LP-152", Summary: "Не должна поместиться"},
+	// A one-pixel checkerboard: any scaling or offset on the way to the panel would smear it.
+	pic := image.NewPaletted(image.Rect(0, 0, PictureW, PictureH), color.Palette{color.Black, color.White})
+	for i := range pic.Pix {
+		pic.Pix[i] = uint8((i%PictureW + i/PictureW) % 2)
 	}
 
-	for _, mode := range []string{"limits", "cost", "jira"} {
+	for _, mode := range []string{"limits", "cost", "nopic"} {
 		d := Data{
-			Now: now, City: "Астана", Weather: wx, CalendarEnabled: true, Events: evs,
+			Now: now, Picture: pic, PictureErr: "нет связи с Wallhaven", CalendarEnabled: true, Events: evs,
 			ClaudeEnabled: true, Claude: cc, LimitsEnabled: mode != "cost", Limits: lim, BatteryMV: 3920,
-			JiraEnabled: mode == "jira", Jira: issues,
+		}
+		if mode == "nopic" {
+			d.Picture = nil
 		}
 		img, err := Render(d)
 		if err != nil {
 			t.Fatal(err)
+		}
+		bw := epd.Threshold(img, 140)
+		if d.Picture != nil {
+			for _, p := range []image.Point{{0, 1}, {1, 1}, {200, 170}, {PictureW - 2, PictureH - 2}} {
+				if got, want := bw.GrayAt(p.X, 63+p.Y).Y, color.GrayModel.Convert(pic.At(p.X, p.Y)).(color.Gray).Y; got != want {
+					t.Errorf("%s: picture pixel %v = %d, want %d", mode, p, got, want)
+				}
+			}
 		}
 		if out := os.Getenv("RENDER_OUT"); out != "" {
 			f, err := os.Create(out + "-" + mode + ".png")
 			if err != nil {
 				t.Fatal(err)
 			}
-			if err := png.Encode(f, epd.Threshold(img, 140)); err != nil {
+			if err := png.Encode(f, bw); err != nil {
 				t.Fatal(err)
 			}
 			f.Close()

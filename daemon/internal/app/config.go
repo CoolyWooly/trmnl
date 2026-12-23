@@ -15,13 +15,8 @@ var defaultConfig []byte
 
 // Config is stored as TOML and sent to the macOS app as JSON.
 type Config struct {
-	IntervalMinutes int `toml:"interval_minutes" json:"interval_minutes"`
-
-	Weather struct {
-		City      string  `toml:"city" json:"city"`
-		Latitude  float64 `toml:"latitude" json:"latitude"`
-		Longitude float64 `toml:"longitude" json:"longitude"`
-	} `toml:"weather" json:"weather"`
+	IntervalMinutes    int `toml:"interval_minutes" json:"interval_minutes"`
+	FullRefreshMinutes int `toml:"full_refresh_minutes" json:"full_refresh_minutes"`
 
 	Calendar struct {
 		Enabled bool     `toml:"enabled" json:"enabled"`
@@ -34,14 +29,6 @@ type Config struct {
 		ProjectsDir string `toml:"projects_dir,omitempty" json:"-"`
 		Limits      bool   `toml:"limits" json:"limits"`
 	} `toml:"claude" json:"claude"`
-
-	// Jira Cloud issues; the API token is in the Keychain (see internal/jira).
-	Jira struct {
-		Enabled bool   `toml:"enabled" json:"enabled"`
-		URL     string `toml:"url" json:"url"`
-		Email   string `toml:"email" json:"email"`
-		JQL     string `toml:"jql" json:"jql"`
-	} `toml:"jira" json:"jira"`
 
 	// The TRMNL this Mac serves; empty = bind the first one that shows up.
 	Device struct {
@@ -69,22 +56,26 @@ func LoadConfig(path string) (*Config, error) {
 	if _, err := toml.DecodeFile(path, &c); err != nil {
 		return nil, err
 	}
-	c.normalize()
+	c.Normalize()
 	return &c, nil
 }
 
-func (c *Config) normalize() {
+// Normalize replaces missing and out-of-range values.
+func (c *Config) Normalize() {
 	if c.IntervalMinutes <= 0 {
 		c.IntervalMinutes = 5
 	}
 	if c.IntervalMinutes > 180 {
 		c.IntervalMinutes = 180
 	}
+	if c.FullRefreshMinutes <= 0 {
+		c.FullRefreshMinutes = 60
+	}
+	if c.FullRefreshMinutes > 1440 {
+		c.FullRefreshMinutes = 1440
+	}
 	if c.Calendar.Exclude == nil {
 		c.Calendar.Exclude = []string{}
-	}
-	if c.Jira.JQL == "" {
-		c.Jira.JQL = "assignee = currentUser() AND statusCategory != Done ORDER BY priority DESC, updated DESC"
 	}
 }
 

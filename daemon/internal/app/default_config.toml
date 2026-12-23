@@ -2,11 +2,8 @@
 
 # How often the screen wakes up (minutes).
 interval_minutes = 5
-
-[weather]
-city = "Астана"
-latitude = 51.1694
-longitude = 71.4491
+# How often the whole screen is redrawn with a flash, which clears ghosting (minutes).
+full_refresh_minutes = 60
 
 [calendar]
 enabled = true
@@ -20,15 +17,6 @@ enabled = true
 # Reads Claude Code's OAuth token from the Keychain and sends it only to
 # api.anthropic.com; never refreshes it.
 limits = false
-
-[jira]
-# Your open Jira Cloud issues on the left, in place of the 5-day forecast.
-# The API token (id.atlassian.com → Security → API tokens) goes to the Keychain:
-#   security add-generic-password -s trmnl-jira -a you@company.com -w
-enabled = false
-url = "https://company.atlassian.net"
-email = ""
-jql = "assignee = currentUser() AND statusCategory != Done ORDER BY priority DESC, updated DESC"
 
 [device]
 # Filled in when a TRMNL is connected; empty = take the first one found.

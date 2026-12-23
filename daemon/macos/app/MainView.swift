@@ -1,3 +1,4 @@
+import QuickLook
 import SwiftUI
 
 struct MainView: View {
@@ -6,8 +7,7 @@ struct MainView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 18) {
-            ScreenPreview(image: bridge.screen, isPreview: bridge.screenIsPreview,
-                          at: bridge.status?.screenAt)
+            ScreensView(bridge: bridge)
             DeviceCard(bridge: bridge)
             if let sources = bridge.status?.sources, !sources.isEmpty {
                 SourcesView(sources: sources)
@@ -33,18 +33,54 @@ struct MainView: View {
             }
         }
         .padding(20)
-        .frame(width: 500)
+        .frame(width: 640)
     }
 }
 
 // MARK: - Screen
 
-struct ScreenPreview: View {
-    let image: NSImage?
-    let isPreview: Bool
-    let at: Date?
+/// The frame on the TRMNL now and the one the next update sends; a click opens it in Quick Look.
+struct ScreensView: View {
+    @ObservedObject var bridge: Bridge
+    @State private var opened: URL?
 
     var body: some View {
+        let now = bridge.screen == nil ? nil : bridge.status.map { URL(fileURLWithPath: $0.screenPng) }
+        let next = bridge.preview == nil ? nil : bridge.status.map { URL(fileURLWithPath: $0.previewPng) }
+        HStack(alignment: .top, spacing: 12) {
+            if let now {
+                ScreenPreview(image: bridge.screen, caption: nowCaption) { opened = now }
+            }
+            ScreenPreview(image: bridge.preview, caption: nextCaption) { opened = next }
+        }
+        .quickLookPreview($opened, in: [now, next].compactMap { $0 })
+    }
+
+    private var nowCaption: String {
+        guard let at = bridge.status?.screenAt, at.isSet else { return "Сейчас на экране" }
+        return "Сейчас на экране, с \(at.formatted(date: .omitted, time: .shortened))"
+    }
+
+    private var nextCaption: String {
+        if bridge.screen == nil { return "Превью: TRMNL ещё не получал картинку от этого Мака" }
+        guard let at = bridge.status?.nextWake, at > Date() else { return "После следующего обновления" }
+        return "После обновления ≈ \(at.formatted(date: .omitted, time: .shortened))"
+    }
+}
+
+struct ScreenPreview: View {
+    let image: NSImage?
+    let caption: String
+    let open: () -> Void
+
+    var body: some View {
+        Button(action: open) { frame }
+            .buttonStyle(.plain)
+            .disabled(image == nil)
+            .help("Открыть крупно")
+    }
+
+    private var frame: some View {
         VStack(alignment: .leading, spacing: 6) {
             ZStack {
                 RoundedRectangle(cornerRadius: 14)
@@ -66,15 +102,9 @@ struct ScreenPreview: View {
             }
             .aspectRatio(828.0 / 508.0, contentMode: .fit)
 
-            Group {
-                if isPreview {
-                    Text("Превью: TRMNL ещё не получал картинку от этого Мака")
-                } else if let at, at.isSet {
-                    Text("На экране с \(at.formatted(date: .omitted, time: .shortened))")
-                }
-            }
-            .font(.caption)
-            .foregroundStyle(.secondary)
+            Text(caption)
+                .font(.caption)
+                .foregroundStyle(.secondary)
         }
     }
 }

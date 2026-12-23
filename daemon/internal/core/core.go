@@ -55,6 +55,7 @@ type Status struct {
 	NextWake       time.Time    `json:"next_wake"`
 	ScreenPNG      string       `json:"screen_png"`
 	ScreenAt       time.Time    `json:"screen_at"`
+	FullAt         time.Time    `json:"full_at"` // last full (flashing) refresh
 	PreviewPNG     string       `json:"preview_png"`
 	PreviewAt      time.Time    `json:"preview_at"`
 	PushPending    bool         `json:"push_pending"`
@@ -97,6 +98,7 @@ func (c *Core) loadStatus() {
 	var old Status
 	if json.Unmarshal(b, &old) == nil {
 		c.st.Last, c.st.LastOK, c.st.NextWake, c.st.ScreenAt = old.Last, old.LastOK, old.NextWake, old.ScreenAt
+		c.st.FullAt = old.FullAt
 	}
 }
 
@@ -198,6 +200,12 @@ func steadyBattery(prev, mv int) int {
 	return prev
 }
 
+// fullDue tells if the periodic full refresh is due at this wake. Half an
+// interval of slack picks the nearest wake, whichever side of the mark it is on.
+func fullDue(now, last time.Time, intervalMin, everyMin int) bool {
+	return now.Sub(last) >= time.Duration(everyMin)*time.Minute-time.Duration(intervalMin)*time.Minute/2
+}
+
 // ErrScanStalled means the bound TRMNL did not show up when it should have.
 // CoreBluetooth can stop reporting a device to a long-running process, and
 // only a new process clears that, so Run returns and the macOS app restarts
@@ -264,9 +272,19 @@ func (c *Core) waitDevice(ctx context.Context, link *blelink.Link) (bluetooth.Sc
 	return r, err
 }
 
+// lastBatteryMV is the voltage shown last, 0 if unknown. It survives restarts.
+func (c *Core) lastBatteryMV() int {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.st.LastOK == nil {
+		return 0
+	}
+	return c.st.LastOK.BatteryMV
+}
+
 func (c *Core) refreshAndPreview(ctx context.Context) {
 	c.app.Refresh(ctx)
-	if _, bw, err := c.app.Frame(0); err == nil {
+	if _, bw, err := c.app.Frame(c.lastBatteryMV()); err == nil {
 		if err := app.SavePNG(c.st.PreviewPNG, bw); err == nil {
 			c.update(func(s *Status) { s.PreviewAt = time.Now() })
 			return
@@ -356,13 +374,7 @@ func (c *Core) session(link *blelink.Link, r bluetooth.ScanResult, sess *Session
 	if err != nil {
 		return err
 	}
-	c.mu.Lock()
-	prevMV := 0
-	if c.st.LastOK != nil {
-		prevMV = c.st.LastOK.BatteryMV
-	}
-	c.mu.Unlock()
-	sess.BatteryMV, sess.Wake = steadyBattery(prevMV, int(st.BatteryMV)), st.WakeName()
+	sess.BatteryMV, sess.Wake = steadyBattery(c.lastBatteryMV(), int(st.BatteryMV)), st.WakeName()
 	sess.BatteryPct = render.BatteryPercent(sess.BatteryMV)
 	log.Printf("device: wake=%s battery=%dmV screen_crc=%08x since_full=%d missed=%d fw=%d (rssi %d)",
 		st.WakeName(), st.BatteryMV, st.ImageCRC, st.SinceFull, st.Missed, st.FW, r.RSSI)
@@ -376,7 +388,7 @@ func (c *Core) session(link *blelink.Link, r bluetooth.ScanResult, sess *Session
 	next := time.Now().Add(time.Duration(sleep) * time.Second)
 
 	c.mu.Lock()
-	force := c.forceFull
+	force, fullAt := c.forceFull, c.st.FullAt
 	c.mu.Unlock()
 
 	if crc == st.ImageCRC && !force {
@@ -389,7 +401,9 @@ func (c *Core) session(link *blelink.Link, r bluetooth.ScanResult, sess *Session
 	}
 
 	comp := epd.PackBits(bitmap)
-	full := force || st.Wake == 2 // a button press or "refresh now" gets a clean full refresh
+	cfg := c.app.Config()
+	// A button press or "refresh now" gets a clean full refresh too.
+	full := force || st.Wake == 2 || fullDue(time.Now(), fullAt, cfg.IntervalMinutes, cfg.FullRefreshMinutes)
 	err = s.SendImage(comp, crc, full, sleep, false)
 	if err != nil {
 		log.Printf("fast transfer failed (%v); retrying with acknowledged writes", err)
@@ -399,7 +413,7 @@ func (c *Core) session(link *blelink.Link, r bluetooth.ScanResult, sess *Session
 		return err
 	}
 	sess.Sent, sess.Bytes = true, len(comp)
-	log.Printf("sent %d bytes (crc %08x); sleep %ds", len(comp), crc, sleep)
+	log.Printf("sent %d bytes (crc %08x, full=%t); sleep %ds", len(comp), crc, full, sleep)
 
 	c.mu.Lock()
 	c.forceFull = false
@@ -407,6 +421,11 @@ func (c *Core) session(link *blelink.Link, r bluetooth.ScanResult, sess *Session
 	if err := app.SavePNG(c.st.ScreenPNG, bw); err != nil {
 		log.Printf("save screen.png: %v", err)
 	}
-	c.update(func(s *Status) { s.NextWake, s.ScreenAt = next, time.Now() })
+	c.update(func(s *Status) {
+		s.NextWake, s.ScreenAt = next, time.Now()
+		if full {
+			s.FullAt = time.Now().Round(0) // wall clock: the monotonic one stops while the Mac sleeps
+		}
+	})
 	return nil
 }
