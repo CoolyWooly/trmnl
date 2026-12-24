@@ -39,49 +39,22 @@ func TestSteadyBattery(t *testing.T) {
 	}
 }
 
-func TestNightWake(t *testing.T) {
-	cases := []struct {
-		h, m int
-		wake uint8
-		want bool
-	}{
-		{22, 59, 1, false},
-		{23, 0, 1, true},
-		{0, 0, 1, true},
-		{5, 59, 1, true},
-		{6, 0, 1, false},
-		{2, 0, 2, false}, // button
-		{2, 0, 0, false}, // reset: the screen may be blank
-	}
-	for _, c := range cases {
-		now := time.Date(2026, 12, 23, c.h, c.m, 0, 0, time.Local)
-		if got := nightWake(now, c.wake); got != c.want {
-			t.Errorf("nightWake(%02d:%02d, %d) = %v, want %v", c.h, c.m, c.wake, got, c.want)
-		}
-	}
-}
-
 func TestFullDue(t *testing.T) {
-	last := time.Date(2026, 12, 23, 12, 0, 5, 0, time.Local)
 	cases := []struct {
-		name            string
-		after           time.Duration
-		interval, every int
-		want            bool
+		sinceFull uint16
+		every     int
+		want      bool
 	}{
-		{"on time", 60 * time.Minute, 5, 60, true},
-		{"wake a few seconds early", 60*time.Minute - 4*time.Second, 5, 60, true},
-		{"one wake before", 55 * time.Minute, 5, 60, false},
-		{"1-minute wakes: one before", 59 * time.Minute, 1, 60, false},
-		{"every wake", time.Minute, 1, 1, true},
-		{"shorter than the interval", 30 * time.Minute, 30, 10, true},
+		{0, 1, true}, // every frame
+		{0, 2, false},
+		{1, 2, true},
+		{10, 12, false},
+		{11, 12, true},
+		{40, 12, true}, // the number was lowered
 	}
 	for _, c := range cases {
-		if got := fullDue(last.Add(c.after), last, c.interval, c.every); got != c.want {
-			t.Errorf("%s: got %v, want %v", c.name, got, c.want)
+		if got := fullDue(c.sinceFull, c.every); got != c.want {
+			t.Errorf("fullDue(%d, %d) = %v, want %v", c.sinceFull, c.every, got, c.want)
 		}
-	}
-	if !fullDue(last, time.Time{}, 5, 1440) {
-		t.Error("never refreshed: want due")
 	}
 }

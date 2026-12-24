@@ -42,6 +42,16 @@ struct CoreStatus: Codable, Equatable {
 }
 
 struct BridgeConfig: Codable, Equatable {
+    struct Quiet: Codable, Equatable {
+        var enabled: Bool
+        var from: String // "HH:mm"
+        var to: String
+
+        /// Mirrors Config.QuietAt in the Go core.
+        func contains(_ t: String) -> Bool {
+            enabled && (from <= to ? from <= t && t < to : t >= from || t < to)
+        }
+    }
     struct Calendar: Codable, Equatable {
         var enabled: Bool
         var exclude: [String]?
@@ -55,7 +65,8 @@ struct BridgeConfig: Codable, Equatable {
         var name: String
     }
     var intervalMinutes: Int
-    var fullRefreshMinutes: Int
+    var fullRefreshFrames: Int
+    var quiet: Quiet
     var calendar: Calendar
     var claude: Claude
     var device: Device
@@ -67,6 +78,14 @@ struct CoreMessage: Decodable {
     var config: BridgeConfig?
     var error: String?
 }
+
+/// "HH:mm", the way the core keeps times of day.
+let clockFormat: DateFormatter = {
+    let f = DateFormatter()
+    f.locale = Locale(identifier: "en_US_POSIX")
+    f.dateFormat = "HH:mm"
+    return f
+}()
 
 extension Date {
     /// Go's zero time.Time ("0001-01-01T00:00:00Z") means "never".
