@@ -19,7 +19,7 @@ import (
 //
 // Commands from the app, one per line on stdin:
 //
-//	{"cmd":"refresh"}                      refetch data; full redraw at next wake
+//	{"cmd":"refresh"}                      refetch data; redraw at next wake
 //	{"cmd":"forget"}                       unbind the TRMNL
 //	{"cmd":"set_config","config":{...}}    apply and save settings
 //	{"cmd":"status"}                       resend status and config

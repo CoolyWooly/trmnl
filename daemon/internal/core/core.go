@@ -72,7 +72,7 @@ type Core struct {
 
 	mu        sync.Mutex
 	st        Status
-	forceFull bool
+	forceDraw bool
 	refreshCh chan struct{}
 }
 
@@ -105,7 +105,7 @@ func (c *Core) update(f func(*Status)) {
 	c.mu.Lock()
 	f(&c.st)
 	c.st.Sources = c.app.Sources()
-	c.st.PushPending = c.forceFull
+	c.st.PushPending = c.forceDraw
 	snap := c.st
 	c.mu.Unlock()
 
@@ -291,11 +291,11 @@ func (c *Core) refreshAndPreview(ctx context.Context) {
 	c.update(func(*Status) {})
 }
 
-// Refresh refetches all data now and pushes a full refresh at the next wake.
+// Refresh refetches all data now and redraws at the next wake, even in the quiet hours.
 func (c *Core) Refresh() {
 	c.app.Invalidate()
 	c.mu.Lock()
-	c.forceFull = true
+	c.forceDraw = true
 	c.mu.Unlock()
 	select {
 	case c.refreshCh <- struct{}{}:
@@ -386,7 +386,7 @@ func (c *Core) session(link *blelink.Link, r bluetooth.ScanResult, sess *Session
 	next := time.Now().Add(time.Duration(sleep) * time.Second)
 
 	c.mu.Lock()
-	force := c.forceFull
+	force := c.forceDraw
 	c.mu.Unlock()
 
 	cfg := c.app.Config()
@@ -402,8 +402,8 @@ func (c *Core) session(link *blelink.Link, r bluetooth.ScanResult, sess *Session
 	}
 
 	comp := epd.PackBits(bitmap)
-	// A button press or "refresh now" gets a clean full refresh too.
-	full := force || st.Wake == 2 || fullDue(st.SinceFull, cfg.FullRefreshFrames)
+	// A button press gets a clean full refresh too.
+	full := st.Wake == 2 || fullDue(st.SinceFull, cfg.FullRefreshFrames)
 	err = s.SendImage(comp, crc, full, sleep, false)
 	if err != nil {
 		log.Printf("fast transfer failed (%v); retrying with acknowledged writes", err)
@@ -416,7 +416,7 @@ func (c *Core) session(link *blelink.Link, r bluetooth.ScanResult, sess *Session
 	log.Printf("sent %d bytes (crc %08x, full=%t); sleep %ds", len(comp), crc, full, sleep)
 
 	c.mu.Lock()
-	c.forceFull = false
+	c.forceDraw = false
 	c.mu.Unlock()
 	if err := app.SavePNG(c.st.ScreenPNG, bw); err != nil {
 		log.Printf("save screen.png: %v", err)
