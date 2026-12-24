@@ -141,8 +141,35 @@ type Session struct {
 	notes              chan []byte
 }
 
+const connectTimeout = 8 * time.Second
+
+// bounded returns f's result, or an error once d passes. The adapter's Connect
+// needs it: after its own timeout it waits for a disconnect event, which never
+// comes if Bluetooth went off (the Mac fell asleep) just before the call.
+// shortcut: a stuck f leaks its goroutine, fix it in the library if that adds up.
+func bounded[T any](d time.Duration, f func() (T, error)) (T, error) {
+	type result struct {
+		v   T
+		err error
+	}
+	done := make(chan result, 1)
+	go func() {
+		v, err := f()
+		done <- result{v, err}
+	}()
+	select {
+	case r := <-done:
+		return r.v, r.err
+	case <-time.After(d):
+		var zero T
+		return zero, errors.New("no answer from CoreBluetooth")
+	}
+}
+
 func (l *Link) Connect(r bluetooth.ScanResult) (*Session, error) {
-	dev, err := l.a.Connect(r.Address, bluetooth.ConnectionParams{ConnectionTimeout: bluetooth.NewDuration(8 * time.Second)})
+	dev, err := bounded(connectTimeout+4*time.Second, func() (bluetooth.Device, error) {
+		return l.a.Connect(r.Address, bluetooth.ConnectionParams{ConnectionTimeout: bluetooth.NewDuration(connectTimeout)})
+	})
 	if err != nil {
 		return nil, fmt.Errorf("connect: %w", err)
 	}
