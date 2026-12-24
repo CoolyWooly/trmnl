@@ -23,7 +23,7 @@ struct MainView: View {
                 } label: {
                     Label("Обновить сейчас", systemImage: "arrow.clockwise")
                 }
-                .help("Обновить данные и полностью перерисовать экран при следующем пробуждении TRMNL")
+                .help("Обновить данные и взять новую картинку; экран обновится при следующем пробуждении TRMNL")
                 Spacer()
                 Button("Журнал") { NSWorkspace.shared.open(Bridge.logURL) }
                 Button("Настройки…") {
